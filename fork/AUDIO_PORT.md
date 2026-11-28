@@ -140,8 +140,8 @@ Events go to **every** connection, as MSGs with an `"event"` key:
   seconds); `sample_index` is the RX audio position at that moment.
   `air_ms` is `tx_done` minus `tx_started`; for a fragmented job that went
   out in several bursts it includes the waits between them.
-- `tx_dropped` `reason`: `error` (modem73 couldn't encode it, e.g. too big
-  for the mode).
+- `tx_dropped` `reason`: `stopped` (`tx_stop`), `cancelled` (`tx_cancel`),
+  `error` (modem73 couldn't encode it, e.g. too big for the mode).
 
 ## Commands
 
@@ -155,6 +155,24 @@ which the reply echoes. Every reply has `"reply"` (the command's name) and
 | `{"cmd": "subscribe", "rx_audio": false}` | this connection stops (`true`: restarts) getting RX audio. Replies, events and data always come | `ok` | yes |
 
 | `{"cmd": "channel_busy", "ms": 800, "ref": "bell"}` | **busy lease**: the channel counts as busy for `ms` from now (at most 2000). Send again to extend | `ms` (granted, after the 2000 cap), `ref` echoed | yes |
+| `{"cmd": "tx_stop"}` | **stops the radio**: cuts the transmission in progress and empties the whole TX queue, whoever queued it (KISS and control-port packets too). New jobs are accepted straight away | `cut` (was something on air), `dropped` (job ids) | yes |
+| `{"cmd": "tx_cancel", "job": 1042}` | removes one job that hasn't started. Any client may cancel any job | `job`; fails if it's unknown, finished or already started | yes |
+| `{"cmd": "queue"}` | lists jobs not started yet, oldest first | `jobs`: `[{"job", "ref", "source", "kind", "queued_t"}]` | yes |
+
+### Stopping
+
+`tx_stop` sends `tx_dropped` with `reason` `"stopped"` for every job it
+drops, including the one it cut. Audio already buffered for the sound card
+is thrown away too, so the transmission ends within modem73's PTT tail
+(tens of ms), through its normal PTT-off path. A job waiting in CSMA gives
+up its wait. A beacon in progress or waiting is stopped too.
+
+`tx_cancel` sends `tx_dropped` with `reason` `"cancelled"`. To stop a job
+already on air, use `tx_stop`.
+
+One narrow case: with CSMA off, a packet modem73 has just taken off the
+queue when the stop arrives can still key PTT for its lead and tail,
+without sending any audio.
 
 ### Busy leases
 

@@ -893,6 +893,7 @@ private:
                             beacon_yield = true;
                             break;
                         }
+                        if (fork_tx.cancelled && fork_tx.cancelled(pkt.fork)) { beacon_yield = true; break; }  // modem73-audio-port
                         bool alive = audio_->capture_alive();
                         float level_db = audio_->instant_level_db(carrier_sense_ms);
                         bool allowed = is_tx_allowed();
@@ -1009,7 +1010,7 @@ private:
                     if (fork_tx.begin) fork_tx.begin(cur.fork);  // modem73-audio-port
                     bool sent = transmit(cur.data, cur.oper_mode, first, !have_next,
                                          cur.beacon, cur.fork.raw.get());  // modem73-audio-port
-                    if (fork_tx.end) fork_tx.end(cur.fork, sent);  // modem73-audio-port
+                    if (fork_tx.end) fork_tx.end(cur.fork, sent, !have_next);  // modem73-audio-port
                     if (!have_next) {
                         if (!cur.beacon)
                             last_burst_end = steady_now_ms();

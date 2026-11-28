@@ -15,7 +15,7 @@ static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
 
 namespace fork_audio {
 
-inline const char* FEATURES[] = {"rx_audio", "subscribe", "tx_audio", "jobs", "data", "channel_busy"};
+inline const char* FEATURES[] = {"rx_audio", "subscribe", "tx_audio", "jobs", "data", "channel_busy", "tx_stop", "tx_cancel", "queue"};
 
 constexpr int MAX_LEASE_MS = 2000;
 
@@ -47,6 +47,7 @@ public:
         tnc_.rx_tap = nullptr;
         tnc_.tx_queue_.on_push = nullptr;
         tnc_.fork_tx = TxHooks{};
+        g_tx_abort = false;
         tnc_.fork_rx_frame = nullptr;
         port_.stop();
     }
@@ -66,8 +67,20 @@ public:
         };
         tnc_.tx_queue_.on_push = [this](TxPacket& p, size_t queued) { jobs_.on_push(p, queued); };
         tnc_.fork_tx.waiting = [this](const TxTag& t, int q, int c, bool r) { jobs_.waiting(t, q, c, r); };
-        tnc_.fork_tx.begin = [this](const TxTag& t) { jobs_.begin(t); };
-        tnc_.fork_tx.end = [this](const TxTag& t, bool sent) { jobs_.end(t, sent); };
+        tnc_.fork_tx.cancelled = [this](const TxTag& t) { return jobs_.dead(t); };
+        tnc_.fork_tx.begin = [this](const TxTag& t) {
+            std::lock_guard<std::mutex> lk(tx_mu_);
+            in_tx_ = true;
+            g_tx_abort = !jobs_.begin(t);  // a stopped packet that got this far goes out silent
+        };
+        tnc_.fork_tx.end = [this](const TxTag& t, bool sent, bool last) {
+            jobs_.end(t, sent);
+            if (last) {
+                std::lock_guard<std::mutex> lk(tx_mu_);
+                in_tx_ = false;
+                g_tx_abort = false;
+            }
+        };
         tnc_.fork_rx_frame = [this](const std::vector<uint8_t>& payload, const RxFrameInfo& info) {
             data_rx(payload, info);
         };
@@ -284,6 +297,46 @@ private:
             cJSON_AddNumberToObject(r.j, "ms", granted);
             cJSON* ref = cJSON_GetObjectItemCaseSensitive(cmd, "ref");
             if (cJSON_IsString(ref)) cJSON_AddStringToObject(r.j, "ref", ref->valuestring);
+        } else if (name == "tx_stop") {
+            bool cut;
+            uint64_t ep;
+            {
+                std::lock_guard<std::mutex> lk(tx_mu_);
+                ep = ++jobs_.epoch;
+                cut = in_tx_;
+                if (cut) g_tx_abort = true;  // ends the transmission in progress
+            }
+            tnc_.tx_queue_.remove_if([](const TxPacket&) { return true; });
+#ifdef WITH_UI
+            if (g_ui_state) g_ui_state->tx_queue_size = tnc_.tx_queue_.size();
+#endif
+            auto ids = jobs_.drop_older(ep, "stopped");
+            ui_log("Audio port: TX stopped" + std::string(cut ? " (cut transmission)" : "") + ", " +
+                   std::to_string(ids.size()) + " job(s) dropped");
+            r.ok();
+            cJSON_AddBoolToObject(r.j, "cut", cut);
+            cJSON* d = cJSON_AddArrayToObject(r.j, "dropped");
+            for (uint64_t id : ids) cJSON_AddItemToArray(d, cJSON_CreateNumber((double)id));
+        } else if (name == "tx_cancel") {
+            cJSON* job = cJSON_GetObjectItemCaseSensitive(cmd, "job");
+            if (!cJSON_IsNumber(job)) {
+                r.fail("job must be a number");
+                return;
+            }
+            uint64_t id = (uint64_t)job->valuedouble;
+            cJSON_AddNumberToObject(r.j, "job", (double)id);
+            if (const char* err = jobs_.cancel(id)) {
+                r.fail(err);
+                return;
+            }
+            tnc_.tx_queue_.remove_if([id](const TxPacket& p) { return p.fork.job == id; });
+#ifdef WITH_UI
+            if (g_ui_state) g_ui_state->tx_queue_size = tnc_.tx_queue_.size();
+#endif
+            r.ok();
+        } else if (name == "queue") {
+            r.ok();
+            cJSON_AddItemToObject(r.j, "jobs", jobs_.waiting_list());
         } else {
             cJSON_SetValuestring(cJSON_GetObjectItemCaseSensitive(r.j, "reply"), "error");
             r.fail(name.empty() ? "no cmd" : "unknown command");
@@ -292,6 +345,8 @@ private:
 
     KISSTNC& tnc_;
     std::atomic<int64_t> lease_until_ms_{0};
+    std::mutex tx_mu_;    // in_tx_ and g_tx_abort against tx_stop
+    bool in_tx_ = false;  // between begin and the end of a burst
     AudioPort port_;
     Jobs jobs_;
 };

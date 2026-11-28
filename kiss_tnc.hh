@@ -299,6 +299,18 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         while (!queue_.empty()) queue_.pop();
     }
+
+    template<typename F> size_t remove_if(F pred) {  // modem73-audio-port
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::queue<T> keep;
+        size_t n = 0;
+        for (; !queue_.empty(); queue_.pop()) {
+            if (pred(queue_.front())) ++n;
+            else keep.push(std::move(queue_.front()));
+        }
+        queue_.swap(keep);
+        return n;
+    }
     
 private:
     mutable std::mutex mutex_;

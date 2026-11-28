@@ -9,7 +9,7 @@ top=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'kill $m73 $fake 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
 : > "$work/settings"
-python3 -I "$here/fake_audio.py" 9700 --record "$work/tx.s16" --echo &
+python3 -I "$here/fake_audio.py" 9700 --record "$work/tx.s16" ${FAKE_ARGS---echo} &
 fake=$!
 sleep 0.3
 "$top/modem73" -h --config "$work/settings" --ptt none -d tcp:127.0.0.1:9700 \

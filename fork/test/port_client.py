@@ -41,18 +41,20 @@ class Client:
         h = json.dumps(header).encode()
         self.send(mtype, struct.pack("<I", len(h)) + h + data)
 
-    def _recv_exact(self, n):
+    def _fill(self, n):
         while len(self.buf) < n:
             chunk = self.s.recv(1 << 20)
             if not chunk:
                 raise ConnectionError("closed")
             self.buf += chunk
-        out, self.buf = self.buf[:n], self.buf[n:]
-        return out
 
     def read(self):
-        (length,) = struct.unpack(">I", self._recv_exact(4))
-        body = self._recv_exact(length)
+        # consume nothing until the whole message is here, so a timeout
+        # part-way leaves the buffer intact
+        self._fill(4)
+        (length,) = struct.unpack_from(">I", self.buf)
+        self._fill(4 + length)
+        body, self.buf = self.buf[4:4 + length], self.buf[4 + length:]
         return body[0], body[1:]
 
     def read_msg(self, pred, timeout=10):
@@ -61,13 +63,21 @@ class Client:
             if pred(m):
                 return self.msgs.pop(i)
         end = time.time() + timeout
-        while time.time() < end:
-            t, p = self.read()
-            if t == T_MSG:
-                m = json.loads(p)
-                if pred(m):
-                    return m
-                self.msgs.append(m)
+        saved = self.s.gettimeout()
+        try:
+            while time.time() < end:
+                self.s.settimeout(max(0.01, end - time.time()))
+                try:
+                    t, p = self.read()
+                except socket.timeout:
+                    break
+                if t == T_MSG:
+                    m = json.loads(p)
+                    if pred(m):
+                        return m
+                    self.msgs.append(m)
+        finally:
+            self.s.settimeout(saved)
         raise TimeoutError("no matching message")
 
     def reply(self, name, timeout=10):
@@ -275,13 +285,14 @@ def test_fragments(a):
     body = json.dumps({"cmd": "tx", "data": base64.b64encode(os.urandom(3000)).decode()}).encode()
     ctl.sendall(struct.pack(">I", len(body)) + body)
     q = c.read_msg(lambda m: m.get("event") == "tx_queued")
+    t0 = time.time()
     ev = job_events(c, q["job"], timeout=120)
     check(ev[-1]["event"] == "tx_done", f"events {[e['event'] for e in ev]}")
     check(not any(m.get("event") == "tx_queued" for m in c.msgs), "fragments became separate jobs")
     starts = sum(e["event"] == "tx_started" for e in ev)
     waits = sum(e["event"] == "tx_waiting" for e in ev)
     check(starts == 1, f"{starts} tx_started")
-    return f"3000 bytes = 1 job, {waits} CSMA waits, air_ms {ev[-1]['air_ms']}"
+    return f"3000 bytes = 1 job, {waits} CSMA waits, air_ms {ev[-1]['air_ms']}, {time.time() - t0:.0f}s total"
 
 
 def data_rx(payload):
@@ -349,6 +360,118 @@ def test_busy_lease(a):
     check(after < 8, f"TX took {after:.1f}s to start after the lease ended")
     job_events(c, job)
     return f"held {hold:.0f}s by renewals; TX started {after:.1f}s after the last renewal"
+
+
+def control(a, obj):
+    """One control-port command (port 9773 in run_tests.sh)."""
+    k = socket.create_connection((a[0], 9773), timeout=5)
+    body = json.dumps(obj).encode()
+    k.sendall(struct.pack(">I", len(body)) + body)
+    buf = b""
+    while len(buf) < 4 or len(buf) < 4 + struct.unpack(">I", buf[:4])[0]:
+        buf += k.recv(65536)
+    k.close()
+    return json.loads(buf[4:4 + struct.unpack(">I", buf[:4])[0]])
+
+
+def loud_seconds_since(rec, offset):
+    played = array.array("h")
+    with open(rec, "rb") as f:
+        f.seek(offset)
+        played.frombytes(f.read())
+    return sum(1 for x in played if abs(x) > 8000) / 48000.0
+
+
+def test_tx_stop(a):
+    """tx_stop cuts a clip on air, drops what's queued, and TX works again after."""
+    c = Client(*a)
+    c.cmd({"cmd": "subscribe", "rx_audio": False})
+    c.reply("subscribe")
+    rec = os.environ.get("TX_RECORD")
+    time.sleep(1.5)  # let any echo from earlier tests finish
+    off = os.path.getsize(rec) if rec else 0
+    c.send_with_header(T_TX_AUDIO, {"ref": "long"}, tone(6.0))
+    j1 = c.reply("tx")["job"]
+    c.send_with_header(T_TX_AUDIO, {"ref": "next"}, tone(1.0))
+    j2 = c.reply("tx")["job"]
+    c.read_msg(lambda m: m.get("event") == "tx_started" and m.get("job") == j1, 20)
+    time.sleep(1.0)
+    c.cmd({"cmd": "tx_stop"})
+    r = c.reply("tx_stop")
+    t_stop = time.time()
+    check(r["ok"] and r["cut"] is True and j1 in r["dropped"] and j2 in r["dropped"], f"reply {r}")
+    for j in (j1, j2):
+        e = c.read_msg(lambda m: m.get("event") == "tx_dropped" and m.get("job") == j)
+        check(e["reason"] == "stopped", f"dropped {e}")
+    ptt_off_s = None
+    while time.time() - t_stop < 3:
+        st = control(a, {"cmd": "get_status"})
+        if not st.get("ptt_on") and st.get("channel_state") != "tx":
+            ptt_off_s = time.time() - t_stop
+            break
+        time.sleep(0.05)
+    check(ptt_off_s is not None, "modem73 still transmitting 3s after tx_stop")
+    time.sleep(1.0)
+    check(not any(m.get("event") == "tx_started" and m.get("job") == j2 for m in c.msgs), "queued job started")
+    out = ""
+    if rec:
+        loud = loud_seconds_since(rec, off)
+        check(loud < 3.0, f"{loud:.1f}s of the 6s clip still played")
+        out = f", {loud:.1f}s of a 6s clip went out"
+    c.send_with_header(T_TX_AUDIO, {"ref": "after"}, tone(0.3))
+    j3 = c.reply("tx")["job"]
+    ev = job_events(c, j3)
+    check(ev[-1]["event"] == "tx_done", f"after stop: {[e['event'] for e in ev]}")
+    return f"cut on air (TX off {ptt_off_s:.2f}s after the reply), queue emptied, TX fine afterwards" + out
+
+
+def test_tx_stop_in_csma(a):
+    """A job waiting in CSMA (held by a lease) is dropped by tx_stop and never keys up."""
+    c = Client(*a)
+    c.cmd({"cmd": "subscribe", "rx_audio": False})
+    c.reply("subscribe")
+    c.cmd({"cmd": "channel_busy", "ms": 2000})
+    c.reply("channel_busy")
+    c.send_with_header(T_TX_AUDIO, {}, tone(0.5))
+    j = c.reply("tx")["job"]
+    time.sleep(0.5)
+    c.cmd({"cmd": "tx_stop"})
+    r = c.reply("tx_stop")
+    check(j in r["dropped"] and r["cut"] is False, f"reply {r}")
+    time.sleep(6)
+    check(not any(m.get("event") == "tx_started" and m.get("job") == j for m in c.msgs), "started after stop")
+    return "dropped while waiting, never started"
+
+
+def test_cancel_and_queue(a):
+    c = Client(*a)
+    c.cmd({"cmd": "subscribe", "rx_audio": False})
+    c.reply("subscribe")
+    c.send_with_header(T_TX_AUDIO, {"ref": "A"}, tone(3.0))
+    ja = c.reply("tx")["job"]
+    c.send_with_header(T_TX_AUDIO, {"ref": "B"}, tone(1.0))
+    jb = c.reply("tx")["job"]
+    c.read_msg(lambda m: m.get("event") == "tx_started" and m.get("job") == ja, 20)
+    c.cmd({"cmd": "queue"})
+    q = c.reply("queue")
+    check([x["job"] for x in q["jobs"]] == [jb] and q["jobs"][0]["ref"] == "B", f"queue {q}")
+    c.cmd({"cmd": "tx_cancel", "job": ja})
+    r = c.reply("tx_cancel")
+    check(not r["ok"] and "started" in r["error"], f"cancel started job -> {r}")
+    c.cmd({"cmd": "tx_cancel", "job": jb})
+    r = c.reply("tx_cancel")
+    check(r["ok"], f"cancel B -> {r}")
+    e = c.read_msg(lambda m: m.get("event") == "tx_dropped" and m.get("job") == jb)
+    check(e["reason"] == "cancelled", f"{e}")
+    ev = job_events(c, ja)
+    check(ev[-1]["event"] == "tx_done", "A should finish")
+    time.sleep(2)
+    check(not any(m.get("event") == "tx_started" and m.get("job") == jb for m in c.msgs), "B started")
+    c.cmd({"cmd": "tx_cancel", "job": 999999})
+    check(not c.reply("tx_cancel")["ok"], "unknown job")
+    c.cmd({"cmd": "queue"})
+    check(c.reply("queue")["jobs"] == [], "queue not empty at the end")
+    return "queue lists waiting jobs; cancel drops a waiting one, refuses a started one"
 
 
 TESTS = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}

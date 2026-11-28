@@ -38,7 +38,9 @@ def main():
     srv.bind(("127.0.0.1", a.port))
     srv.listen(1)
     out = open(a.record, "wb") if a.record else None
-    noise = array.array("h", (random.randint(-30, 30) for _ in range(CHUNK)))
+    # 5 s of noise, cycled: not periodic at 10 ms like a single chunk would be
+    noise = array.array("h", (random.randint(-30, 30) for _ in range(5 * RATE)))
+    npos = 0
     while True:
         c, _ = srv.accept()
         t0 = time.monotonic()
@@ -51,7 +53,8 @@ def main():
             while True:
                 due = int((time.monotonic() - t0) * RATE / CHUNK)
                 while sent < due:
-                    chunk = array.array("h", noise)
+                    chunk = noise[npos:npos + CHUNK]
+                    npos = (npos + CHUNK) % len(noise)
                     if replay:
                         n = min(CHUNK, len(replay))
                         for i in range(n):

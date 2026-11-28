@@ -13,7 +13,7 @@ python3 -I "$here/fake_audio.py" 9700 --record "$work/tx.s16" &
 fake=$!
 sleep 0.3
 "$top/modem73" -h --config "$work/settings" --ptt none -d tcp:127.0.0.1:9700 \
-    -p 9701 --control-port 9773 --audio-port 9774 > "$work/modem73.log" 2>&1 &
+    -p 9701 --control-port 9773 --audio-port 9774 $M73_ARGS > "$work/modem73.log" 2>&1 &
 m73=$!
 sleep 2
 status=0

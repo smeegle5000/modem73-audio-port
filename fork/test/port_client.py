@@ -10,6 +10,7 @@ real radio: use run_tests.sh, which starts one on spare ports with
 import argparse
 import array
 import json
+import os
 import socket
 import struct
 import sys
@@ -169,6 +170,120 @@ def test_slow_client_gap(a):
     return "slow client skipped ahead with gap flag; others unaffected"
 
 
+def tone(seconds, freq=1000.0, amp=0.5, rate=48000):
+    import math
+    n = int(seconds * rate)
+    return array.array("f", (amp * math.sin(2 * math.pi * freq * i / rate) for i in range(n))).tobytes()
+
+
+def job_events(c, job, until=("tx_done", "tx_dropped"), timeout=30):
+    """Events for one job, in order, until one of `until`."""
+    seen = []
+    while True:
+        e = c.read_msg(lambda m: m.get("job") == job and "event" in m, timeout)
+        seen.append(e)
+        if e["event"] in until:
+            return seen
+
+
+def test_tx_audio(a):
+    c = Client(*a)
+    c.cmd({"cmd": "subscribe", "rx_audio": False})
+    c.reply("subscribe")
+    rec = os.environ.get("TX_RECORD")
+    rec_before = os.path.getsize(rec) if rec else 0
+    c.send_with_header(T_TX_AUDIO, {"ref": "clip1", "label": "test tone"}, tone(1.0))
+    r = c.reply("tx")
+    check(r["ok"] and r["ref"] == "clip1" and r["job"] > 0, f"reply {r}")
+    ev = job_events(c, r["job"])
+    names = [e["event"] for e in ev]
+    check(names[0] == "tx_queued" and names[-1] == "tx_done", f"events {names}")
+    check("tx_started" in names, f"no tx_started in {names}")
+    q = ev[0]
+    check(q["source"] == "audio" and q["kind"] == "audio" and q["ref"] == "clip1", f"queued {q}")
+    check(abs(q["audio_ms"] - 1000) < 1, f"audio_ms {q['audio_ms']}")
+    st = next(e for e in ev if e["event"] == "tx_started")
+    done = ev[-1]
+    check(done["sample_index"] > st["sample_index"], "sample_index did not advance during TX")
+    check(1000 <= done["air_ms"] < 3000, f"air_ms {done['air_ms']}")
+    out = ""
+    if rec:
+        time.sleep(0.3)
+        played = array.array("h")
+        with open(rec, "rb") as f:
+            f.seek(rec_before)
+            played.frombytes(f.read())
+        loud = sum(1 for x in played if abs(x) > 8000)
+        check(loud > 20000, f"only {loud} loud samples reached the sound card")
+        out = f", {loud} loud samples played"
+    return " -> ".join(names) + f", air_ms {done['air_ms']}" + out
+
+
+def test_tx_audio_errors(a):
+    c = Client(*a)
+    c.send_with_header(T_TX_AUDIO, {"ref": "odd"}, b"\x00\x00\x00")
+    r = c.reply("tx")
+    check(not r["ok"] and r["ref"] == "odd", f"odd length -> {r}")
+    c.send(T_TX_AUDIO, b"\xff\xff\x00\x00{}")
+    r = c.reply("tx")
+    check(not r["ok"], f"bad header_len -> {r}")
+    c.send_with_header(T_TX_AUDIO, {}, b"")
+    r = c.reply("tx")
+    check(not r["ok"], f"empty clip -> {r}")
+    return "odd length, bad header_len, empty clip rejected"
+
+
+def test_answer(a):
+    c = Client(*a)
+    c.send_with_header(T_TX_AUDIO, {"answer": True}, tone(0.2))
+    r = c.reply("tx")
+    ev = job_events(c, r["job"])
+    w = [e for e in ev if e["event"] == "tx_waiting"]
+    check(w and w[0]["responder"] is True, f"waiting {w}")
+    return f"responder access, quiet {w[0]['quiet_ms']} ms contention {w[0]['contention_ms']} ms"
+
+
+def test_other_sources(a):
+    """KISS and control-port packets are jobs too, with their source."""
+    import base64
+    c = Client(*a)
+    c.cmd({"cmd": "subscribe", "rx_audio": False})
+    c.reply("subscribe")
+    k = socket.create_connection((a[0], 9701))
+    k.sendall(b"\xc0\x00" + b"kiss test frame" + b"\xc0")
+    q = c.read_msg(lambda m: m.get("event") == "tx_queued")
+    check(q["source"] == "kiss" and q["kind"] == "data", f"kiss queued {q}")
+    ev = job_events(c, q["job"])
+    check(ev[-1]["event"] == "tx_done", f"kiss job {[e['event'] for e in ev]}")
+    ctl = socket.create_connection((a[0], 9773))
+    body = json.dumps({"cmd": "tx", "data": base64.b64encode(b"control test").decode()}).encode()
+    ctl.sendall(struct.pack(">I", len(body)) + body)
+    q = c.read_msg(lambda m: m.get("event") == "tx_queued")
+    check(q["source"] == "control", f"control queued {q}")
+    ev = job_events(c, q["job"])
+    check(ev[-1]["event"] == "tx_done", f"control job {[e['event'] for e in ev]}")
+    return "kiss and control packets reported with their source, both done"
+
+
+def test_fragments(a):
+    """Needs modem73 started with --frag (M73_ARGS=--frag run_tests.sh fragments)."""
+    import base64
+    c = Client(*a)
+    c.cmd({"cmd": "subscribe", "rx_audio": False})
+    c.reply("subscribe")
+    ctl = socket.create_connection((a[0], 9773))
+    body = json.dumps({"cmd": "tx", "data": base64.b64encode(os.urandom(3000)).decode()}).encode()
+    ctl.sendall(struct.pack(">I", len(body)) + body)
+    q = c.read_msg(lambda m: m.get("event") == "tx_queued")
+    ev = job_events(c, q["job"], timeout=120)
+    check(ev[-1]["event"] == "tx_done", f"events {[e['event'] for e in ev]}")
+    check(not any(m.get("event") == "tx_queued" for m in c.msgs), "fragments became separate jobs")
+    starts = sum(e["event"] == "tx_started" for e in ev)
+    waits = sum(e["event"] == "tx_waiting" for e in ev)
+    check(starts == 1, f"{starts} tx_started")
+    return f"3000 bytes = 1 job, {waits} CSMA waits, air_ms {ev[-1]['air_ms']}"
+
+
 TESTS = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}
 
 
@@ -178,7 +293,7 @@ def main():
     ap.add_argument("--port", type=int, default=9774)
     ap.add_argument("tests", nargs="*")
     a = ap.parse_args()
-    names = a.tests or list(TESTS)
+    names = a.tests or [n for n in TESTS if n != "fragments"]
     failed = 0
     for n in names:
         try:

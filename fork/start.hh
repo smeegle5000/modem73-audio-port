@@ -1,87 +1,213 @@
 #pragma once
 // modem73-audio-port: connects the audio port to a running KISSTNC and
-// handles the JSON commands. main() calls fork_audio::start(tnc, config).
+// handles what clients send. main() calls fork_audio::start(tnc, config)
+// and fork_audio::tag_control(ctrl_iface).
 
+#include <cmath>
 #include <memory>
 #include <string>
 
 #include "audio_port.hh"
+#include "jobs.hh"
 
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
               "the audio port sends float32 as-is and needs a little-endian host");
 
 namespace fork_audio {
 
-inline const char* FEATURES[] = {"rx_audio", "subscribe"};
+inline const char* FEATURES[] = {"rx_audio", "subscribe", "tx_audio", "jobs"};
+
+// Marks packets the control port queues as source "control".
+inline void tag_control(ControlPort::TNCInterface& ci) {
+    auto wrap = [](auto fn) {
+        return [fn](auto&&... args) {
+            PushCtx ctx;
+            ctx.source = "control";
+            ScopedPush scope(ctx);
+            return fn(std::forward<decltype(args)>(args)...);
+        };
+    };
+    if (ci.tx_data) ci.tx_data = wrap(ci.tx_data);
+    if (ci.send_probe) ci.send_probe = wrap(ci.send_probe);
+    if (ci.send_beacon) ci.send_beacon = wrap(ci.send_beacon);
+}
 
 class Harness {
 public:
     Harness(KISSTNC& tnc, const TNCConfig& config)
-        : tnc_(tnc), port_(g_opts, config.sample_rate) {}
+        : tnc_(tnc), port_(g_opts, config.sample_rate),
+          jobs_([this](cJSON* e) { port_.broadcast(e); },
+                [this] { return port_.sample_index(); },
+                [this] { return tnc_.config_.fragmentation_enabled; }) {}
 
     ~Harness() {
-        tnc_.rx_tap = nullptr;  // modem73's threads have stopped by now
+        // modem73's threads have stopped by now
+        tnc_.rx_tap = nullptr;
+        tnc_.tx_queue_.on_push = nullptr;
+        tnc_.fork_tx = TxHooks{};
         port_.stop();
     }
 
     bool start() {
-        port_.on_message = [this](AudioPort& p, InMsg& m) { handle(p, m); };
+        port_.on_message = [this](AudioPort&, InMsg& m) { handle(m); };
         if (!port_.start()) return false;
         tnc_.rx_tap = [this](const float* samples, int n) {
+            tl_push.source = "modem";  // packets queued on the RX thread are modem73's own (probe replies)
             uint8_t flags = 0;
             if (tnc_.is_transmitting()) flags |= RX_TX_BLANKING;
             if (tnc_.channel_occupancy() > 50) flags |= RX_CHANNEL_BUSY;
             port_.push_rx_audio(samples, n, flags);
         };
+        tnc_.tx_queue_.on_push = [this](TxPacket& p, size_t queued) { jobs_.on_push(p, queued); };
+        tnc_.fork_tx.waiting = [this](const TxTag& t, int q, int c, bool r) { jobs_.waiting(t, q, c, r); };
+        tnc_.fork_tx.begin = [this](const TxTag& t) { jobs_.begin(t); };
+        tnc_.fork_tx.end = [this](const TxTag& t, bool sent) { jobs_.end(t, sent); };
         return true;
     }
 
 private:
-    void handle(AudioPort& p, InMsg& m) {
-        if (m.type != T_MSG) return;  // other types arrive in later features; unknown ones are skipped
-        cJSON* cmd = cJSON_ParseWithLength(m.payload.data(), m.payload.size());
-        cJSON* reply = cJSON_CreateObject();
-        if (!cmd || !cJSON_IsObject(cmd)) {
-            error(reply, "error", "bad json");
-        } else {
-            cJSON* id = cJSON_GetObjectItemCaseSensitive(cmd, "id");
-            const char* name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cmd, "cmd"));
-            command(m.conn, name ? name : "", cmd, reply);
-            if (id) cJSON_AddItemToObject(reply, "id", cJSON_Duplicate(id, true));
+    struct Reply {
+        cJSON* j;
+        explicit Reply(const char* name) : j(cJSON_CreateObject()) {
+            cJSON_AddStringToObject(j, "reply", name);
         }
-        p.send_to(m.conn, reply);
-        cJSON_Delete(reply);
+        ~Reply() { cJSON_Delete(j); }
+        Reply& ok() {
+            cJSON_AddBoolToObject(j, "ok", true);
+            return *this;
+        }
+        Reply& fail(const char* why) {
+            cJSON_AddBoolToObject(j, "ok", false);
+            cJSON_AddStringToObject(j, "error", why);
+            return *this;
+        }
+    };
+
+    void handle(InMsg& m) {
+        switch (m.type) {
+        case T_MSG: return handle_msg(m);
+        case T_TX_AUDIO: return handle_tx_audio(m);
+        default: return;  // unknown types are skipped
+        }
+    }
+
+    // [header_len u32][JSON header][body]; header must be an object.
+    static cJSON* split_header(const std::string& payload, const char** body, size_t* body_len,
+                               const char** err) {
+        if (payload.size() < 4) {
+            *err = "short message";
+            return nullptr;
+        }
+        uint32_t hl = get_u32le((const uint8_t*)payload.data());
+        if (hl > payload.size() - 4) {
+            *err = "header_len past end of message";
+            return nullptr;
+        }
+        cJSON* h = cJSON_ParseWithLength(payload.data() + 4, hl);
+        if (!h || !cJSON_IsObject(h)) {
+            cJSON_Delete(h);
+            *err = "header is not a JSON object";
+            return nullptr;
+        }
+        *body = payload.data() + 4 + hl;
+        *body_len = payload.size() - 4 - hl;
+        return h;
+    }
+
+    static void echo_ref(cJSON* reply, const std::string& ref) {
+        if (!ref.empty()) cJSON_AddStringToObject(reply, "ref", ref.c_str());
+    }
+
+    void handle_tx_audio(InMsg& m) {
+        Reply r("tx");
+        const char* body;
+        size_t body_len;
+        const char* err = nullptr;
+        cJSON* h = split_header(m.payload, &body, &body_len, &err);
+        PushCtx ctx;
+        ctx.source = "audio";
+        ctx.kind = "audio";
+        if (h) {
+            const char* ref = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(h, "ref"));
+            if (ref) ctx.ref = ref;
+            ctx.answer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(h, "answer"));
+            const char* label = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(h, "label"));
+            if (label) ui_log(std::string("Audio port: TX clip \"") + label + "\"");
+            cJSON_Delete(h);
+        }
+        echo_ref(r.j, ctx.ref);
+        if (err) return send(m.conn, r.fail(err));
+        if (body_len == 0 || body_len % 4) return send(m.conn, r.fail("audio must be a whole number of float32 samples"));
+        if (tnc_.tx_queue_.size() >= 256) return send(m.conn, r.fail("queue full"));
+
+        auto pcm = std::make_shared<std::vector<float>>(body_len / 4);
+        memcpy(pcm->data(), body, body_len);
+        for (float& x : *pcm) x = std::isfinite(x) ? std::max(-1.0f, std::min(1.0f, x)) : 0.0f;
+        ctx.audio_ms = pcm->size() * 1000.0 / port_.sample_rate();
+
+        TxPacket p;
+        p.fork.raw = std::move(pcm);
+        uint64_t job;
+        size_t pos;
+        {
+            ScopedPush scope(ctx);
+            pos = tnc_.tx_queue_.size();
+            tnc_.tx_queue_.push(std::move(p));
+            job = tl_push.pushed_job;
+        }
+#ifdef WITH_UI
+        if (g_ui_state) g_ui_state->tx_queue_size = tnc_.tx_queue_.size();
+#endif
+        if (!job) return send(m.conn, r.fail("queue full"));
+        r.ok();
+        cJSON_AddNumberToObject(r.j, "job", (double)job);
+        cJSON_AddNumberToObject(r.j, "queue_pos", (double)pos);
+        send(m.conn, r);
+    }
+
+    void send(uint64_t conn, Reply& r) { port_.send_to(conn, r.j); }
+
+    void handle_msg(InMsg& m) {
+        cJSON* cmd = cJSON_ParseWithLength(m.payload.data(), m.payload.size());
+        if (!cmd || !cJSON_IsObject(cmd)) {
+            cJSON_Delete(cmd);
+            Reply r("error");
+            return send(m.conn, r.fail("bad json"));
+        }
+        const char* name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cmd, "cmd"));
+        Reply r(name ? name : "error");
+        command(m.conn, name ? name : "", cmd, r);
+        cJSON* id = cJSON_GetObjectItemCaseSensitive(cmd, "id");
+        if (id) cJSON_AddItemToObject(r.j, "id", cJSON_Duplicate(id, true));
+        send(m.conn, r);
         cJSON_Delete(cmd);
     }
 
-    static void error(cJSON* reply, const std::string& what, const char* why) {
-        cJSON_AddStringToObject(reply, "reply", what.c_str());
-        cJSON_AddBoolToObject(reply, "ok", false);
-        cJSON_AddStringToObject(reply, "error", why);
-    }
-
-    void command(uint64_t conn, const std::string& name, cJSON* cmd, cJSON* reply) {
+    void command(uint64_t conn, const std::string& name, cJSON* cmd, Reply& r) {
         if (name == "hello") {
-            cJSON_AddStringToObject(reply, "reply", "hello");
-            cJSON_AddBoolToObject(reply, "ok", true);
-            cJSON_AddNumberToObject(reply, "fork_version", FORK_VERSION);
-            cJSON_AddNumberToObject(reply, "sample_rate", port_.sample_rate());
-            cJSON_AddNumberToObject(reply, "sample_index", (double)port_.sample_index());
-            cJSON* f = cJSON_AddArrayToObject(reply, "features");
+            r.ok();
+            cJSON_AddNumberToObject(r.j, "fork_version", FORK_VERSION);
+            cJSON_AddNumberToObject(r.j, "sample_rate", port_.sample_rate());
+            cJSON_AddNumberToObject(r.j, "sample_index", (double)port_.sample_index());
+            cJSON* f = cJSON_AddArrayToObject(r.j, "features");
             for (const char* s : FEATURES) cJSON_AddItemToArray(f, cJSON_CreateString(s));
         } else if (name == "subscribe") {
             cJSON* ra = cJSON_GetObjectItemCaseSensitive(cmd, "rx_audio");
-            if (ra && !cJSON_IsBool(ra)) return error(reply, name, "rx_audio must be true or false");
+            if (ra && !cJSON_IsBool(ra)) {
+                r.fail("rx_audio must be true or false");
+                return;
+            }
             if (ra) port_.set_rx_audio(conn, cJSON_IsTrue(ra));
-            cJSON_AddStringToObject(reply, "reply", "subscribe");
-            cJSON_AddBoolToObject(reply, "ok", true);
+            r.ok();
         } else {
-            error(reply, "error", name.empty() ? "no cmd" : "unknown command");
+            cJSON_SetValuestring(cJSON_GetObjectItemCaseSensitive(r.j, "reply"), "error");
+            r.fail(name.empty() ? "no cmd" : "unknown command");
         }
     }
 
     KISSTNC& tnc_;
     AudioPort port_;
+    Jobs jobs_;
 };
 
 // Starts the audio port unless --audio-port 0. If it can't start, modem73

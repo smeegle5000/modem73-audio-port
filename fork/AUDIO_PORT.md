@@ -28,7 +28,7 @@ types it doesn't know.
 | Type | Name | Direction | Payload | Status |
 |---|---|---|---|---|
 | `0x01` | RX_AUDIO | modem73 -> client | `flags u8`, 3 zero bytes, `sample_index u64`, float32 samples | yes |
-| `0x02` | TX_AUDIO | client -> modem73 | `header_len u32`, JSON header, float32 samples | *planned* |
+| `0x02` | TX_AUDIO | client -> modem73 | `header_len u32`, JSON header, float32 samples | yes |
 | `0x03` | DATA_TX | client -> modem73 | `header_len u32`, JSON header, packet bytes | *planned* |
 | `0x04` | DATA_RX | modem73 -> client | `header_len u32`, JSON info, packet bytes | *planned* |
 | `0x05` | MSG | both | one UTF-8 JSON object: a command, reply or event | yes |
@@ -40,7 +40,7 @@ The samples sit at payload offset 12.
 
 `sample_index` is the number of the chunk's first sample, counted from 0
 when modem73 started. It runs on unbroken from chunk to chunk unless the gap
-flag is set. TX events (*planned*) give positions on the same count, so a
+flag is set. TX events give positions on the same count, so a
 client can tell which samples were its own transmission. Use it, not the
 client's own clock, to line things up.
 
@@ -54,6 +54,66 @@ A client that doesn't keep up is never waited for. Once it has about 1 s of
 audio waiting, modem73 drops that backlog and carries on from the current
 audio, setting the gap flag on the next chunk. A new connection starts with
 live audio, not a backlog.
+
+## TX audio (`TX_AUDIO`)
+
+Payload: `header_len u32`, then a JSON object of `header_len` bytes, then the
+clip as float32 samples. The header may be `{}`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ref` | none | any string; echoed in the reply and in every event for this job |
+| `answer` | `false` | the clip answers something just heard: use modem73's fast "responder" channel access (short quiet, small dither) instead of the full backoff. Ignored in ranked sync CSMA, as for modem73's own replies |
+| `label` | none | shown in modem73's log only |
+
+The clip goes into modem73's normal TX queue, so it waits for CSMA and is
+sent with modem73's own PTT lead and tail and TX level (`--tx-level`), in
+order with KISS and control-port packets. Samples are clamped to -1..1;
+NaN or infinity become 0.
+
+Reply, on the submitting connection only:
+
+```json
+{"reply": "tx", "ok": true, "ref": "abc", "job": 1042, "queue_pos": 0}
+```
+
+or `"ok": false` with an `"error"`: bad header, not a whole number of
+float32 samples, empty clip, `queue full` (256 packets waiting).
+
+## Jobs and events
+
+Everything in modem73's TX queue is a **job** with an id that is unique
+for this modem73 run: audio clips, and also KISS and control-port packets.
+A packet that modem73 splits into fragments (`--frag`) is one job. Beacons
+(presence tones) are not jobs.
+
+Events go to **every** connection, as MSGs with an `"event"` key:
+
+```json
+{"event": "tx_queued",  "job": 1042, "ref": "abc", "source": "audio", "kind": "audio", "queue_pos": 0, "audio_ms": 1000}
+{"event": "tx_waiting", "job": 1042, "ref": "abc", "quiet_ms": 250, "contention_ms": 600, "responder": false}
+{"event": "tx_started", "job": 1042, "ref": "abc", "t": 1794731234.512, "sample_index": 89123456}
+{"event": "tx_done",    "job": 1042, "ref": "abc", "t": 1794731237.701, "sample_index": 89276576, "air_ms": 3189}
+{"event": "tx_dropped", "job": 1042, "ref": "abc", "reason": "error"}
+```
+
+- `ref` only appears when the submitter gave one.
+- `source`: `audio` (this port), `kiss`, `control` (control port), `modem`
+  (modem73's own, e.g. probe replies). `kind`: `audio` (a clip) or `data`
+  (a packet modem73 encodes).
+- `queue_pos`: packets ahead of it when it was queued. `audio_ms`: clip
+  length (audio jobs only).
+- `tx_waiting`: CSMA has started on the job, with the quiet time and
+  random wait it drew. A fragmented job can wait more than once. Without
+  CSMA there is none.
+- `tx_started`: modem73 starts sending the job (PTT on, or continuing a
+  burst). `tx_done`: its last audio has been written out; when it ends a
+  burst, after the tail and PTT off. `t` is modem73's wall clock (Unix
+  seconds); `sample_index` is the RX audio position at that moment.
+  `air_ms` is `tx_done` minus `tx_started`; for a fragmented job that went
+  out in several bursts it includes the waits between them.
+- `tx_dropped` `reason`: `error` (modem73 couldn't encode it, e.g. too big
+  for the mode).
 
 ## Commands
 

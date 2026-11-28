@@ -219,6 +219,8 @@ public:
     std::function<void(const RxFrameInfo&)> rx_frame_callback;
     std::function<bool(bool on)> external_ptt;
     std::function<void(const float* samples, int n)> rx_tap;
+    fork_audio::TxHooks fork_tx;  // modem73-audio-port
+    friend class fork_audio::Harness;  // modem73-audio-port
 
     KISSTNC(const TNCConfig& config) : config_(config) {
         // Allocate OFDM encoder/decoder
@@ -865,7 +867,9 @@ private:
                                      pkt.enqueue_ms >= rx_ms &&
                                      pkt.enqueue_ms - rx_ms <= 5000 &&
                                      steady_now_ms() - rx_ms <= 8000;
+                    if (pkt.fork.answer && !(csma_ranked && csma_sync_only)) gcfg.responder = true;  // modem73-audio-port
                     CsmaGate gate(gcfg, (uint32_t)gen());
+                    if (fork_tx.waiting) fork_tx.waiting(pkt.fork, gate.quiet_needed_ms(), gate.contention_drawn_ms(), gcfg.responder);  // modem73-audio-port
 #ifdef WITH_UI
                     if (g_ui_state) g_ui_state->csma_window_ms = gate.window_ms();
 #endif
@@ -1001,8 +1005,10 @@ private:
                         g_ui_state->tx_queue_size = tx_queue_.size();
                     }
 #endif
+                    if (fork_tx.begin) fork_tx.begin(cur.fork);  // modem73-audio-port
                     bool sent = transmit(cur.data, cur.oper_mode, first, !have_next,
-                                         cur.beacon);
+                                         cur.beacon, cur.fork.raw.get());  // modem73-audio-port
+                    if (fork_tx.end) fork_tx.end(cur.fork, sent);  // modem73-audio-port
                     if (!have_next) {
                         if (!cur.beacon)
                             last_burst_end = steady_now_ms();
@@ -1111,7 +1117,8 @@ private:
     }
 
     bool transmit(const std::vector<uint8_t>& data, int oper_mode_override = -1,
-                  bool first = true, bool last = true, bool beacon = false) {
+                  bool first = true, bool last = true, bool beacon = false,
+                  const std::vector<float>* raw = nullptr) {  // modem73-audio-port
         while (alc_tune_active_.load() && g_running)
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         int tx_mode = (oper_mode_override >= 0) ? oper_mode_override : modem_config_.oper_mode;
@@ -1163,6 +1170,8 @@ private:
         std::vector<float> samples;
         if (beacon) {
             // tone only, no data frame
+        } else if (raw) {  // modem73-audio-port
+            samples = *raw;
         } else if (config_.modem_type == 1) {
             samples = mfsk_encoder_->encode(
                 framed_data.data(), framed_data.size(),

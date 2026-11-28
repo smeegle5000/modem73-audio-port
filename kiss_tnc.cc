@@ -2084,6 +2084,7 @@ int main(int argc, char** argv) {
             ui_state.refresh_settings_snapshot();
 #endif
 
+            fork_audio::tag_control(ctrl_iface);  // modem73-audio-port
             ctrl = std::make_unique<ControlPort>(config.control_port, config.control_bind_address, ctrl_iface);
             ctrl->start();
 

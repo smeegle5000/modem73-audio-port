@@ -15,6 +15,7 @@
 #include <iostream>
 
 #include "rx_frame_info.hh"
+#include "fork/hooks.hh"  // modem73-audio-port
 
 // KISS protocol
 namespace KISS {
@@ -265,12 +266,14 @@ private:
 template<typename T>
 class PacketQueue {
 public:
+    std::function<void(T&, size_t queued)> on_push;  // modem73-audio-port
     void push(T item) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (queue_.size() >= 256) {
             std::cerr << "TX queue full (256), dropping frame" << std::endl;
             return;
         }
+        if (on_push) on_push(item, queue_.size());  // modem73-audio-port
         queue_.push(std::move(item));
     }
     
@@ -476,6 +479,7 @@ struct TxPacket {
     int64_t enqueue_ms;
     bool beacon = false;
     bool manual = false;
+    fork_audio::TxTag fork;  // modem73-audio-port
     TxPacket() : oper_mode(-1), enqueue_ms(steady_now_ms()) {}
     TxPacket(std::vector<uint8_t> d, int mode = -1)
         : data(std::move(d)), oper_mode(mode), enqueue_ms(steady_now_ms()) {}

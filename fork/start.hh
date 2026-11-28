@@ -15,7 +15,9 @@ static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
 
 namespace fork_audio {
 
-inline const char* FEATURES[] = {"rx_audio", "subscribe", "tx_audio", "jobs", "data"};
+inline const char* FEATURES[] = {"rx_audio", "subscribe", "tx_audio", "jobs", "data", "channel_busy"};
+
+constexpr int MAX_LEASE_MS = 2000;
 
 // Marks packets the control port queues as source "control".
 inline void tag_control(ControlPort::TNCInterface& ci) {
@@ -54,6 +56,9 @@ public:
         if (!port_.start()) return false;
         tnc_.rx_tap = [this](const float* samples, int n) {
             tl_push.source = "modem";  // packets queued on the RX thread are modem73's own (probe replies)
+            int64_t now = steady_now_ms();
+            if (now < lease_until_ms_.load())
+                tnc_.last_channel_busy_ms_.store(now);  // so CSMA counts quiet from the lease's end
             uint8_t flags = 0;
             if (tnc_.is_transmitting()) flags |= RX_TX_BLANKING;
             if (tnc_.channel_occupancy() > 50) flags |= RX_CHANNEL_BUSY;
@@ -264,6 +269,21 @@ private:
             }
             if (ra) port_.set_rx_audio(conn, cJSON_IsTrue(ra));
             r.ok();
+        } else if (name == "channel_busy") {
+            cJSON* ms = cJSON_GetObjectItemCaseSensitive(cmd, "ms");
+            if (!cJSON_IsNumber(ms)) {
+                r.fail("ms must be a number");
+                return;
+            }
+            int granted = (int)std::max(0.0, std::min((double)MAX_LEASE_MS, ms->valuedouble));
+            int64_t until = steady_now_ms() + granted;
+            int64_t prev = lease_until_ms_.load();
+            while (until > prev && !lease_until_ms_.compare_exchange_weak(prev, until)) {}
+            if (granted > 0) tnc_.set_tx_lockout(granted / 1000.0f);  // CSMA treats lockout as busy
+            r.ok();
+            cJSON_AddNumberToObject(r.j, "ms", granted);
+            cJSON* ref = cJSON_GetObjectItemCaseSensitive(cmd, "ref");
+            if (cJSON_IsString(ref)) cJSON_AddStringToObject(r.j, "ref", ref->valuestring);
         } else {
             cJSON_SetValuestring(cJSON_GetObjectItemCaseSensitive(r.j, "reply"), "error");
             r.fail(name.empty() ? "no cmd" : "unknown command");
@@ -271,6 +291,7 @@ private:
     }
 
     KISSTNC& tnc_;
+    std::atomic<int64_t> lease_until_ms_{0};
     AudioPort port_;
     Jobs jobs_;
 };

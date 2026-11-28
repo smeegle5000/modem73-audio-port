@@ -154,6 +154,33 @@ which the reply echoes. Every reply has `"reply"` (the command's name) and
 | `{"cmd": "hello"}` | optional; nothing depends on it | `fork_version`, `sample_rate`, `sample_index` (now), `features` (list) | yes |
 | `{"cmd": "subscribe", "rx_audio": false}` | this connection stops (`true`: restarts) getting RX audio. Replies, events and data always come | `ok` | yes |
 
+| `{"cmd": "channel_busy", "ms": 800, "ref": "bell"}` | **busy lease**: the channel counts as busy for `ms` from now (at most 2000). Send again to extend | `ms` (granted, after the 2000 cap), `ref` echoed | yes |
+
+### Busy leases
+
+For a client that hears something modem73 can't decode (Bell, CW, voice):
+while it hears it, it keeps the channel marked busy so modem73 doesn't
+transmit over it. It works in every CSMA mode, including sync-only.
+
+It's a lease, not an on/off switch: "busy for the next `ms`". To keep the
+channel busy, send it again before it runs out (every few hundred ms);
+when you stop, it expires by itself. There is no "busy off". Leases from
+all clients combine (the latest end wins). The 2 s cap means a client
+that dies mid-lease, or asks for an hour, blocks TX for 2 s at most.
+
+modem73 treats a lease like its own receive lockout: a queued job waits,
+and once the lease ends it needs CSMA's full quiet time plus its random
+wait, as after any busy channel. A client stuck renewing forever is
+caught by modem73's existing override, which transmits anyway after the
+channel has been busy for about 30 s (twice that if it was already
+waiting when the lease began). While a lease runs, the control port's
+`get_status` reports `channel_state` `"rx"`.
+
+Example for a Bell decoder: on the first sign of a frame, lease what's
+left of it plus a margin, renew every few hundred ms while decoding, stop
+when the frame ends. For CW: on each key-down, lease ~1500 ms (covers the
+gaps between words).
+
 Errors: invalid JSON gets `{"reply": "error", "ok": false, "error": "bad json"}`,
 and an unknown command gets the same with `"unknown command"`.
 

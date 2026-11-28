@@ -321,6 +321,36 @@ def test_data_tx_errors(a):
     return "empty packet rejected"
 
 
+def test_busy_lease(a):
+    """TX waits while a client keeps renewing a lease, and goes soon after it stops."""
+    c = Client(*a)
+    c.cmd({"cmd": "subscribe", "rx_audio": False})
+    c.reply("subscribe")
+    c.cmd({"cmd": "channel_busy", "ms": 3600000, "ref": "clamp"})
+    r = c.reply("channel_busy")
+    check(r["ok"] and r["ms"] == 2000 and r["ref"] == "clamp", f"clamp -> {r}")
+    time.sleep(2.2)  # let that one run out
+    hold = 4.0
+    t0 = time.time()
+    c.cmd({"cmd": "channel_busy", "ms": 1000})
+    c.reply("channel_busy")
+    c.send_with_header(T_TX_AUDIO, {"ref": "leased"}, tone(0.2))
+    job = c.reply("tx")["job"]
+    while time.time() - t0 < hold:
+        time.sleep(0.3)
+        c.cmd({"cmd": "channel_busy", "ms": 1000})
+        c.reply("channel_busy")
+        check(not any(m.get("event") == "tx_started" and m.get("job") == job for m in c.msgs),
+              f"TX started {time.time() - t0:.1f}s into a held lease")
+    last = time.time()
+    st = c.read_msg(lambda m: m.get("event") == "tx_started" and m.get("job") == job, 20)
+    after = time.time() - last
+    check(after >= 0.9, f"TX started {after:.2f}s after the last renewal (lease was 1 s)")
+    check(after < 8, f"TX took {after:.1f}s to start after the lease ended")
+    job_events(c, job)
+    return f"held {hold:.0f}s by renewals; TX started {after:.1f}s after the last renewal"
+
+
 TESTS = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}
 
 

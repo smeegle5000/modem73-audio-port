@@ -34,6 +34,7 @@ REF_OFFSET = 500.0      # Hz outside the tone pair, for the noise reference
 CD_ON, CD_OFF = 4.0, 2.0  # carrier on / off: tone power vs reference power
 CD_SMOOTH_BITS = 4        # power averages over about this many bits
 IDLE_BITS = 10            # mark needed before the first start bit
+MARK_CHECK = 150.0        # Hz: that idle mark must beat bins this far either side
 LEASE_MS = 1000         # busy lease length while a carrier is heard
 LEASE_RENEW_S = 0.3
 
@@ -79,8 +80,10 @@ class Demod:
         fs = rate / self.dec
         self.n = int(round(fs / BAUD))  # samples per bit = correlator length
         mark, space = TONES[mode]
-        # mark, space, and two noise references 500 Hz outside the pair
-        freqs = (mark, space, space - REF_OFFSET, mark + REF_OFFSET)
+        # mark, space, two noise references 500 Hz outside the pair, and
+        # two bins either side of mark to check a "mark" is really on mark
+        freqs = (mark, space, space - REF_OFFSET, mark + REF_OFFSET,
+                 mark - MARK_CHECK, mark + MARK_CHECK)
         self.rot = [cmath.exp(-2j * math.pi * f / fs) for f in freqs]
         self.on_byte = on_byte or (lambda b: None)
         self.on_carrier = on_carrier or (lambda c: None)
@@ -90,9 +93,9 @@ class Demod:
         """Forget everything (after a gap in the audio)."""
         n = self.n
         self.acc = self.acc_n = 0
-        self.osc = [1 + 0j] * 4
-        self.ring = [[0j] * n for _ in range(4)]
-        self.sums = [0j] * 4
+        self.osc = [1 + 0j] * 6
+        self.ring = [[0j] * n for _ in range(6)]
+        self.sums = [0j] * 6
         self.sig_avg = self.ref_avg = 0.0
         self.pos = 0
         self.t = 0
@@ -104,6 +107,11 @@ class Demod:
         self.bit = 0
         self.byte = 0
         self.framing_errors = 0
+
+    @property
+    def locked(self):
+        """Carrier present and past the hunt for a steady mark: Bell, not a stray tone."""
+        return self.carrier and self.state != "hunt"
 
     def feed(self, samples):
         dec = self.dec
@@ -118,7 +126,7 @@ class Demod:
     def _sample(self, x):
         n, i = self.n, self.pos
         # one-bit sliding correlation against each tone
-        for k in (0, 1, 2, 3):
+        for k in range(6):
             self.osc[k] *= self.rot[k]
             prod = x * self.osc[k]
             self.sums[k] += prod - self.ring[k][i]
@@ -150,12 +158,13 @@ class Demod:
             self.cd_count = 0
         if not self.carrier:
             return
-        self._uart(pm > ps, pm + ps > CD_OFF * ref)
+        on_mark = pm > abs(self.sums[4]) ** 2 and pm > abs(self.sums[5]) ** 2
+        self._uart(pm > ps, pm + ps > CD_OFF * ref, on_mark)
 
-    def _uart(self, mark, strong):
+    def _uart(self, mark, strong, on_mark=True):
         n = self.n
         if self.state == "hunt":  # wait for a steady mark (idle) before trusting a start bit
-            self.mark_run = self.mark_run + 1 if mark else 0
+            self.mark_run = self.mark_run + 1 if mark and on_mark else 0
             if self.mark_run >= IDLE_BITS * n:
                 self.state = "idle"
                 self.mark_run = 0
@@ -207,7 +216,8 @@ def send(p, text, mode, quiet=False):
 
 
 class Receiver:
-    """Feeds a port's RX audio to a Demod; holds busy leases on carrier."""
+    """Feeds a port's RX audio to a Demod; holds busy leases while it hears
+    Bell (a carrier that has shown 10 bits of steady mark)."""
 
     def __init__(self, p, mode, lease=True, hear_own=False, quiet=False):
         self.p = p
@@ -219,6 +229,8 @@ class Receiver:
         self.last_lease = 0.0
         self.demod = Demod(p.sample_rate, mode, self._byte, self._carrier)
         self.leases = 0
+        self.heard = False     # this carrier has been confirmed as Bell
+        self.bell_heard = 0
 
     def _byte(self, b):
         self.text.append(b)
@@ -227,16 +239,14 @@ class Receiver:
             print(ch, end="", flush=True)
 
     def _carrier(self, on):
-        if on:
-            if not self.quiet:
-                print("[carrier] ", end="", flush=True)
-            self._renew(force=True)
-        else:
-            if self.text:
-                self.messages.append(bytes(self.text))
-            self.text = bytearray()
-            if not self.quiet:
-                print(" [lost]")
+        if on or not self.heard:
+            return  # a carrier only counts once it looks like Bell (see audio())
+        self.heard = False
+        if self.text:
+            self.messages.append(bytes(self.text))
+        self.text = bytearray()
+        if not self.quiet:
+            print(" [end]")
 
     def _renew(self, force=False):
         if not self.lease:
@@ -255,8 +265,15 @@ class Receiver:
                 self.demod.reset()  # our own transmission: skip it
             return
         self.demod.feed(samples)
-        if self.demod.carrier:
-            self._renew()
+        if self.demod.locked:  # carrier with a steady mark: Bell, not just any tone
+            if not self.heard:
+                self.heard = True
+                self.bell_heard += 1
+                if not self.quiet:
+                    print("[bell] ", end="", flush=True)
+                self._renew(force=True)
+            else:
+                self._renew()
 
     def run(self, seconds):
         end = time.time() + seconds
@@ -317,8 +334,8 @@ def main():
               + ("" if not a.no_lease else ", no busy leases"))
         rx = Receiver(p, mode, lease=not a.no_lease, hear_own=a.hear_own)
         msgs = rx.run(a.seconds)
-        print(f"\n{len(msgs)} transmission(s) decoded, {rx.leases} busy lease(s) sent, "
-              f"{rx.demod.framing_errors} framing error(s)")
+        print(f"\n{rx.bell_heard} Bell carrier(s) heard, {len(msgs)} with text, "
+              f"{rx.leases} busy lease(s) sent, {rx.demod.framing_errors} framing error(s)")
         return 0 if msgs else 1
     p = Port(target)
     got = loopback(p, text, mode)

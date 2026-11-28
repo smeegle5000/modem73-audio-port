@@ -15,7 +15,7 @@
 #include <iostream>
 
 #include "rx_frame_info.hh"
-#include "fork/hooks.hh"  // modem73-audio-port
+#include "audio-port/hooks.hh"  // modem73-audio-port
 
 // KISS protocol
 namespace KISS {

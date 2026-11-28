@@ -7,7 +7,7 @@
 #define MA_NO_NODE_GRAPH
 #include "deps/miniaudio.h"
 #include "net_audio.hh"
-#include "fork/hooks.hh"  // modem73-audio-port
+#include "audio-port/hooks.hh"  // modem73-audio-port
 
 #include <vector>
 #include <string>

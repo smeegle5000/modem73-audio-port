@@ -2,7 +2,7 @@
 # Runs port_client.py against a throwaway modem73: spare ports, --ptt none,
 # an empty settings file, and fake_audio.py as the sound card. Never keys a
 # radio and doesn't touch a modem73 already running on the default ports.
-#   fork/test/run_tests.sh [test ...]
+#   audio-port/test/run_tests.sh [test ...]
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)

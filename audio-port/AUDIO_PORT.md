@@ -253,6 +253,6 @@ while True:
         print(json.loads(p))
 ```
 
-Tests: `fork/test/run_tests.sh` starts a throwaway modem73 (spare ports,
-`--ptt none`, `fork/test/fake_audio.py` as its sound card) and runs
-`fork/test/port_client.py` against it.
+Tests: `audio-port/test/run_tests.sh` starts a throwaway modem73 (spare ports,
+`--ptt none`, `audio-port/test/fake_audio.py` as its sound card) and runs
+`audio-port/test/port_client.py` against it.

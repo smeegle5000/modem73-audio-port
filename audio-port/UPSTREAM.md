@@ -2,19 +2,19 @@
 
 This fork is upstream modem73 (`upstream` = github.com/RFnexus/modem73)
 plus a short series of commits on branch `audio-port`. Nearly all of it is
-in `fork/`, which upstream never touches. modem73's own files only get
+in `audio-port/`, which upstream never touches. modem73's own files only get
 small hooks, each line marked `// modem73-audio-port`.
 
 List them all:
 
-    git grep -n "modem73-audio-port" -- ':!fork'
+    git grep -n "modem73-audio-port" -- ':!audio-port'
 
 ## Moving to a new upstream release
 
     git fetch upstream --tags
     git rebase --onto vX.Y.Z v2.5.0 audio-port   # v2.5.0 = the release we're on now
     # fix any conflicts (below), then:
-    make && fork/test/run_tests.sh && M73_ARGS=--frag fork/test/run_tests.sh fragments
+    make && audio-port/test/run_tests.sh && M73_ARGS=--frag audio-port/test/run_tests.sh fragments
     git push --force-with-lease origin audio-port
 
 Then update "the release we're on now" here. Before you rebase, read
@@ -31,13 +31,13 @@ about 45 lines). The tests catch a hook that is missing or misplaced.
 
 | File | Hook | Feature |
 |---|---|---|
-| `Makefile` | `fork/*.hh` in `HDRS` | rebuilds when fork files change |
-| `kiss_tnc.cc` | include `fork/start.hh` | everything |
+| `Makefile` | `audio-port/*.hh` in `HDRS` | rebuilds when audio-port files change |
+| `kiss_tnc.cc` | include `audio-port/start.hh` | everything |
 | | `take_arg` in the argument loop, `help_text` in `--help` | `--audio-port`, `--audio-bind` |
 | | `take_setting` in the headless settings parser | settings file (headless) |
 | | `tag_control(ctrl_iface)` before the control port starts | `source: "control"` on jobs |
 | | `fork_audio::start(tnc, config)` after the control port | the port itself |
-| `kiss_tnc.hh` | include `fork/hooks.hh`; `TxPacket::fork` | jobs, raw audio, answer |
+| `kiss_tnc.hh` | include `audio-port/hooks.hh`; `TxPacket::fork` | jobs, raw audio, answer |
 | | `PacketQueue::on_push` (member + call in `push`) | job ids, `tx_queued` |
 | | `PacketQueue::remove_if` (new method) | `tx_stop`, `tx_cancel` |
 | `kiss_tnc_impl.hh` | `fork_tx`, `fork_rx_frame` members; `friend class fork_audio::Harness` | all; the friend gives the harness `tx_queue_`, `set_tx_lockout`, `last_channel_busy_ms_`, `config_` |
@@ -47,14 +47,14 @@ about 45 lines). The tests catch a hook that is missing or misplaced.
 | | `fork_tx.begin` / `end` around `transmit()` in the burst loop | `tx_started`, `tx_done`, stop on air |
 | | `transmit(..., raw)` parameter + `else if (raw)` before encoding | `TX_AUDIO` |
 | | `fork_rx_frame` after the frame goes into `rx_history_` | `DATA_RX` |
-| `miniaudio_audio.hh` | include `fork/hooks.hh`; `g_tx_abort` check at the top of `write()` | `tx_stop` cutting audio |
-| `tnc_ui_state.hh` | include `fork/options.hh`; `settings_text()` in the settings writer; `take_setting` in its parser | settings file (TUI, `--attach`) |
+| `miniaudio_audio.hh` | include `audio-port/hooks.hh`; `g_tx_abort` check at the top of `write()` | `tx_stop` cutting audio |
+| `tnc_ui_state.hh` | include `audio-port/options.hh`; `settings_text()` in the settings writer; `take_setting` in its parser | settings file (TUI, `--attach`) |
 | `tnc_ui.hh` | field ids after `FIELD_RESTART`; `config_tab_of`; enter / click / edit / adjust handlers; `config_field_row` rows 10-11; `draw_fork_audio_port` after the NETWORK tab's Restart | TUI CONFIG > NETWORK > AUDIO PORT |
 
 Also used without a hook, through public members or the friend: `rx_tap`
 (already upstream, unused there), `is_transmitting()`, `channel_occupancy()`,
 `queue_data_ex()`, `add_rx_frame_fields()` (control port), `steady_now_ms()`,
-`ui_log()`. If upstream renames one of these, the build fails in `fork/`.
+`ui_log()`. If upstream renames one of these, the build fails in `audio-port/`.
 
 The TUI hooks are the most likely to need re-placing, since upstream
 changes `tnc_ui.hh` often. If the NETWORK tab is rearranged, keep
@@ -63,6 +63,6 @@ changes `tnc_ui.hh` often. If the NETWORK tab is rearranged, keep
 ## Windows
 
 The Windows port (MODEM73-WIN) has the same file layout. Port it from
-this branch once Linux works on the radios: the `fork/` files need
+this branch once Linux works on the radios: the `audio-port/` files need
 Winsock in `audio_port.hh` (sockets, `poll`, the wake pipe), and the same
 hooks go in the same places.

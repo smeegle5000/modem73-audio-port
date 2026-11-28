@@ -1,5 +1,5 @@
 #include "kiss_tnc_impl.hh"
-#include "fork/start.hh"  // modem73-audio-port
+#include "audio-port/start.hh"  // modem73-audio-port
 #ifdef WITH_UI
 #include "tnc_ui.hh"
 #include "attach_client.hh"

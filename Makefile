@@ -40,7 +40,7 @@ TARGET = modem73
 
 SRCS = kiss_tnc.cc
 HDRS = kiss_tnc.hh kiss_tnc_impl.hh rx_frame_info.hh csma.hh tone_dcd.hh miniaudio_audio.hh net_audio.hh rigctl_ptt.hh hamlib_ptt.hh modem.hh phy/mfsk_modem.hh phy/robust_modem.hh phy/common.hh tnc_ui.hh tnc_ui_state.hh glyphs.hh control_port.hh attach_client.hh probe.hh
-HDRS += $(wildcard fork/*.hh)  # modem73-audio-port
+HDRS += $(wildcard audio-port/*.hh)  # modem73-audio-port
 OBJS = deps/miniaudio.o deps/cJSON.o
 
 # defualt to build with UI, headless operations through --headless

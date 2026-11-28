@@ -14,7 +14,7 @@
 #include <chrono>
 #include <functional>
 #include <sstream>
-#include "fork/options.hh"  // modem73-audio-port
+#include "audio-port/options.hh"  // modem73-audio-port
 #include <iomanip>
 #include <cstring>
 #include <cctype>

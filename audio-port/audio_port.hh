@@ -1,10 +1,10 @@
 #pragma once
 // modem73-audio-port: the audio port, as a harness around stock modem73.
-// Wire format and commands: fork/AUDIO_PORT.md.
+// Wire format and commands: audio-port/AUDIO_PORT.md.
 //
 // Everything here lives outside modem73's own files. It reaches modem73
 // through what KISSTNC already offers (rx_tap, public getters) and the
-// small hooks in fork/hooks.hh.
+// small hooks in audio-port/hooks.hh.
 
 #include <atomic>
 #include <cstdint>
@@ -210,7 +210,7 @@ public:
     int sample_rate() const { return sample_rate_; }
 
     // Handles a message from a client, on the port's thread, with no lock
-    // held. Set by whoever wires the port into modem73 (fork/start.hh).
+    // held. Set by whoever wires the port into modem73 (audio-port/start.hh).
     std::function<void(AudioPort&, InMsg&)> on_message;
 
     // Per-connection RX audio on/off ("subscribe").

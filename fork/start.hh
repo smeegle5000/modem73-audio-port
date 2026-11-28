@@ -354,7 +354,10 @@ private:
 // Starts the audio port unless --audio-port 0. If it can't start, modem73
 // runs on without it (the reason is logged).
 inline std::unique_ptr<Harness> start(KISSTNC& tnc, const TNCConfig& config) {
-    if (g_opts.port <= 0) return nullptr;
+    if (!g_opts.enabled) {
+        ui_log("Audio port: off");
+        return nullptr;
+    }
     auto h = std::make_unique<Harness>(tnc, config);
     if (!h->start()) return nullptr;
     return h;

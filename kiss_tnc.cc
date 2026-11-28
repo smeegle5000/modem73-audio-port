@@ -276,6 +276,7 @@ static bool apply_settings_file(const std::string& path, TNCConfig& config,
         }
         else if (!strcmp(key, "bind_address") && take(key)) config.bind_address = value;
         else if (!strcmp(key, "control_bind_address") && take(key)) config.control_bind_address = value;
+        else if (fork_audio::take_setting(key, value)) {}  // modem73-audio-port
     }
 
     fclose(f);

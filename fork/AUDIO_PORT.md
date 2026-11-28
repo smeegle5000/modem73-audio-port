@@ -2,9 +2,21 @@
 
 A TCP port for programs that want modem73's raw audio, to send their own
 audio clips, and to see what modem73 is transmitting. Default
-`127.0.0.1:8074`; change it with `--audio-port PORT` (`0` turns it off)
-and `--audio-bind ADDR`. If the port can't be opened, modem73 logs why and
+`127.0.0.1:8074`, on. If the port can't be opened, modem73 logs why and
 runs on without it.
+
+Settings (all take effect when modem73 starts or restarts):
+
+| Where | On/off | Port | Bind address |
+|---|---|---|---|
+| TUI: CONFIG > NETWORK > AUDIO PORT | `Audio Port` ON/OFF | `Audio Port #` | - |
+| Settings file | `audio_port_enabled=1` | `audio_port=8074` | `audio_bind_address=127.0.0.1` |
+| Command line | `--audio-port 0` = off | `--audio-port PORT` | `--audio-bind ADDR` |
+
+The command line wins over the settings file, as for modem73's own
+settings. The TUI saves to the settings file, including when it is
+attached (`--attach`) to a headless modem73. LAN mode in the TUI does not
+change the audio port's bind address.
 
 Any number of clients can connect. There is no handshake or registration:
 events go to every connection, and a reply goes back to the connection that

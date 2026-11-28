@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "../kiss_tnc_impl.hh"
+#include "options.hh"
 
 namespace fork_audio {
 
@@ -51,33 +52,6 @@ constexpr size_t MAX_IN_MESSAGE = 512u << 20;          // sanity bound on a clie
 constexpr size_t MAX_MSG_BACKLOG = 8u << 20;           // messages queued for one client
 constexpr double AUDIO_BACKLOG_S = 1.0;                // RX audio queued for one client
 constexpr int SOCKET_SNDBUF = 256 * 1024;
-
-// ---- command line ---------------------------------------------------------
-
-struct Options {
-    int port = 8074;  // 0 = off
-    std::string bind = "127.0.0.1";
-};
-inline Options g_opts;
-
-// Called from modem73's argument loop; true if the argument was ours.
-inline bool take_arg(const std::string& arg, int& i, int argc, char** argv) {
-    if (arg == "--audio-port" && i + 1 < argc) {
-        g_opts.port = std::atoi(argv[++i]);
-        return true;
-    }
-    if (arg == "--audio-bind" && i + 1 < argc) {
-        g_opts.bind = argv[++i];
-        return true;
-    }
-    return false;
-}
-
-inline const char* help_text() {
-    return "\nAudio port (modem73-audio-port):\n"
-           "      --audio-port PORT   Audio port (default: 8074, 0 to disable)\n"
-           "      --audio-bind ADDR   Audio port bind address (default: 127.0.0.1)\n";
-}
 
 // ---- framing ----------------------------------------------------------------
 

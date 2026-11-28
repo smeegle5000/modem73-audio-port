@@ -31,9 +31,9 @@
 #include "../kiss_tnc_impl.hh"
 #include "options.hh"
 
-namespace fork_audio {
+namespace audio_port {
 
-constexpr int FORK_VERSION = 1;
+constexpr int PORT_VERSION = 1;
 
 // Message types: [length u32 BE][type u8][payload]
 constexpr uint8_t T_RX_AUDIO = 0x01;
@@ -421,4 +421,4 @@ private:
     std::atomic<uint64_t> sample_index_{0};
 };
 
-}  // namespace fork_audio
+}  // namespace audio_port

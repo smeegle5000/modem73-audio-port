@@ -1164,7 +1164,7 @@ private:
             } else if (field == FIELD_AUDIO_PORT) {  // modem73-audio-port
                 int port = atoi(buf);
                 if (port >= 1024 && port <= 65535) {
-                    fork_audio::g_opts.port = port;
+                    audio_port::g_opts.port = port;
                     state_.add_log("(!) Audio port changed, restart required");
                     apply_settings();
                 }
@@ -1865,8 +1865,8 @@ private:
                 state_.save_appearance();
                 return;
             case FIELD_AUDIO_PORT_ON:  // modem73-audio-port
-                fork_audio::g_opts.enabled = !fork_audio::g_opts.enabled;
-                state_.add_log(std::string("(!) Audio port ") + (fork_audio::g_opts.enabled ? "on" : "off") + ", restart required");
+                audio_port::g_opts.enabled = !audio_port::g_opts.enabled;
+                state_.add_log(std::string("(!) Audio port ") + (audio_port::g_opts.enabled ? "on" : "off") + ", restart required");
                 break;
             case FIELD_NET_PORT:
                 state_.port += delta * 1;
@@ -3771,7 +3771,7 @@ private:
                                     state_.attach_target.empty() ? "[enter] restart modem73"
                                                                  : "[enter] restart attached modem73",
                                     true);
-            row = draw_fork_audio_port(row, visible_y, c1, c2);  // modem73-audio-port
+            row = draw_audio_port_section(row, visible_y, c1, c2);  // modem73-audio-port
         } else if (config_tab_ == 2) {
             dy = visible_y(row);
             if (dy >= 0) {
@@ -4767,7 +4767,7 @@ private:
     // modem73-audio-port: CONFIG > NETWORK > AUDIO PORT. Rows must match
     // config_field_row (10 and 11).
     template<typename VisibleY>
-    int draw_fork_audio_port(int row, VisibleY visible_y, int c1, int c2) {
+    int draw_audio_port_section(int row, VisibleY visible_y, int c1, int c2) {
         row += 2;
         int dy = visible_y(row);
         if (dy >= 0) {
@@ -4780,12 +4780,12 @@ private:
         dy = visible_y(row);
         if (dy >= 0)
             draw_field(dy, c1, c2, "Audio Port", FIELD_AUDIO_PORT_ON,
-                       fork_audio::g_opts.enabled ? "ON" : "OFF", true);
+                       audio_port::g_opts.enabled ? "ON" : "OFF", true);
         row++;
         dy = visible_y(row);
         if (dy >= 0)
             draw_field(dy, c1, c2, "Audio Port #", FIELD_AUDIO_PORT,
-                       std::to_string(fork_audio::g_opts.port), true);
+                       std::to_string(audio_port::g_opts.port), true);
         return row;
     }
 

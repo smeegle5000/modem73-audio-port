@@ -10,12 +10,12 @@
 #include <memory>
 #include <vector>
 
-namespace fork_audio {
+namespace audio_port {
 
 class Harness;
 
-// Carried on every TxPacket (TxPacket::fork).
-struct TxTag {
+// Carried on every TxPacket (TxPacket::job_tag).
+struct JobTag {
     uint64_t job = 0;    // 0 = not tracked (beacons, or no audio port)
     uint64_t epoch = 0;  // tx_stop count when queued: older packets are stopped
     std::shared_ptr<const std::vector<float>> raw;  // audio clip: played instead of encoding data
@@ -25,10 +25,10 @@ struct TxTag {
 // Called from modem73's TX thread. quiet/contention are the CSMA gate's
 // draws for this packet.
 struct TxHooks {
-    std::function<void(const TxTag&, int quiet_ms, int contention_ms, bool responder)> waiting;
-    std::function<bool(const TxTag&)> cancelled;        // polled during CSMA: true = give up on it
-    std::function<void(const TxTag&)> begin;             // about to transmit this packet
-    std::function<void(const TxTag&, bool sent, bool last)> end;  // transmit() returned; last = PTT off
+    std::function<void(const JobTag&, int quiet_ms, int contention_ms, bool responder)> waiting;
+    std::function<bool(const JobTag&)> cancelled;        // polled during CSMA: true = give up on it
+    std::function<void(const JobTag&)> begin;             // about to transmit this packet
+    std::function<void(const JobTag&, bool sent, bool last)> end;  // transmit() returned; last = PTT off
 };
 
 // While set, MiniAudio::write() drops what's buffered and writes nothing,
@@ -36,4 +36,4 @@ struct TxHooks {
 // tail and PTT-off path (tx_stop).
 inline std::atomic<bool> g_tx_abort{false};
 
-}  // namespace fork_audio
+}  // namespace audio_port

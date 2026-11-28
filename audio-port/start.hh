@@ -1,7 +1,7 @@
 #pragma once
 // modem73-audio-port: connects the audio port to a running KISSTNC and
-// handles what clients send. main() calls fork_audio::start(tnc, config)
-// and fork_audio::tag_control(ctrl_iface).
+// handles what clients send. main() calls audio_port::start(tnc, config)
+// and audio_port::tag_control(ctrl_iface).
 
 #include <cmath>
 #include <memory>
@@ -13,7 +13,7 @@
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
               "the audio port sends float32 as-is and needs a little-endian host");
 
-namespace fork_audio {
+namespace audio_port {
 
 inline const char* FEATURES[] = {"rx_audio", "subscribe", "tx_audio", "jobs", "data", "channel_busy", "tx_stop", "tx_cancel", "queue"};
 
@@ -46,9 +46,9 @@ public:
         // modem73's threads have stopped by now
         tnc_.rx_tap = nullptr;
         tnc_.tx_queue_.on_push = nullptr;
-        tnc_.fork_tx = TxHooks{};
+        tnc_.tx_hooks = TxHooks{};
         g_tx_abort = false;
-        tnc_.fork_rx_frame = nullptr;
+        tnc_.rx_frame_hook = nullptr;
         port_.stop();
     }
 
@@ -66,14 +66,14 @@ public:
             port_.push_rx_audio(samples, n, flags);
         };
         tnc_.tx_queue_.on_push = [this](TxPacket& p, size_t queued) { jobs_.on_push(p, queued); };
-        tnc_.fork_tx.waiting = [this](const TxTag& t, int q, int c, bool r) { jobs_.waiting(t, q, c, r); };
-        tnc_.fork_tx.cancelled = [this](const TxTag& t) { return jobs_.dead(t); };
-        tnc_.fork_tx.begin = [this](const TxTag& t) {
+        tnc_.tx_hooks.waiting = [this](const JobTag& t, int q, int c, bool r) { jobs_.waiting(t, q, c, r); };
+        tnc_.tx_hooks.cancelled = [this](const JobTag& t) { return jobs_.dead(t); };
+        tnc_.tx_hooks.begin = [this](const JobTag& t) {
             std::lock_guard<std::mutex> lk(tx_mu_);
             in_tx_ = true;
             g_tx_abort = !jobs_.begin(t);  // a stopped packet that got this far goes out silent
         };
-        tnc_.fork_tx.end = [this](const TxTag& t, bool sent, bool last) {
+        tnc_.tx_hooks.end = [this](const JobTag& t, bool sent, bool last) {
             jobs_.end(t, sent);
             if (last) {
                 std::lock_guard<std::mutex> lk(tx_mu_);
@@ -81,7 +81,7 @@ public:
                 g_tx_abort = false;
             }
         };
-        tnc_.fork_rx_frame = [this](const std::vector<uint8_t>& payload, const RxFrameInfo& info) {
+        tnc_.rx_frame_hook = [this](const std::vector<uint8_t>& payload, const RxFrameInfo& info) {
             data_rx(payload, info);
         };
         return true;
@@ -165,7 +165,7 @@ private:
         ctx.audio_ms = pcm->size() * 1000.0 / port_.sample_rate();
 
         TxPacket p;
-        p.fork.raw = std::move(pcm);
+        p.job_tag.raw = std::move(pcm);
         uint64_t job;
         size_t pos;
         {
@@ -269,7 +269,7 @@ private:
     void command(uint64_t conn, const std::string& name, cJSON* cmd, Reply& r) {
         if (name == "hello") {
             r.ok();
-            cJSON_AddNumberToObject(r.j, "fork_version", FORK_VERSION);
+            cJSON_AddNumberToObject(r.j, "port_version", PORT_VERSION);
             cJSON_AddNumberToObject(r.j, "sample_rate", port_.sample_rate());
             cJSON_AddNumberToObject(r.j, "sample_index", (double)port_.sample_index());
             cJSON* f = cJSON_AddArrayToObject(r.j, "features");
@@ -329,7 +329,7 @@ private:
                 r.fail(err);
                 return;
             }
-            tnc_.tx_queue_.remove_if([id](const TxPacket& p) { return p.fork.job == id; });
+            tnc_.tx_queue_.remove_if([id](const TxPacket& p) { return p.job_tag.job == id; });
 #ifdef WITH_UI
             if (g_ui_state) g_ui_state->tx_queue_size = tnc_.tx_queue_.size();
 #endif
@@ -363,4 +363,4 @@ inline std::unique_ptr<Harness> start(KISSTNC& tnc, const TNCConfig& config) {
     return h;
 }
 
-}  // namespace fork_audio
+}  // namespace audio_port

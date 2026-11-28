@@ -1,8 +1,8 @@
 # Keeping up with upstream modem73
 
-This fork is upstream modem73 (`upstream` = github.com/RFnexus/modem73)
-plus a short series of commits on branch `audio-port`. Nearly all of it is
-in `audio-port/`, which upstream never touches. modem73's own files only get
+Branch `audio-port` is upstream modem73 (`upstream` =
+github.com/RFnexus/modem73) plus a short series of commits. Nearly all of
+the added code is in `audio-port/`, which upstream never touches. modem73's own files only get
 small hooks, each line marked `// modem73-audio-port`.
 
 List them all:
@@ -36,20 +36,20 @@ about 45 lines). The tests catch a hook that is missing or misplaced.
 | | `take_arg` in the argument loop, `help_text` in `--help` | `--audio-port`, `--audio-bind` |
 | | `take_setting` in the headless settings parser | settings file (headless) |
 | | `tag_control(ctrl_iface)` before the control port starts | `source: "control"` on jobs |
-| | `fork_audio::start(tnc, config)` after the control port | the port itself |
-| `kiss_tnc.hh` | include `audio-port/hooks.hh`; `TxPacket::fork` | jobs, raw audio, answer |
+| | `audio_port::start(tnc, config)` after the control port | the port itself |
+| `kiss_tnc.hh` | include `audio-port/hooks.hh`; `TxPacket::job_tag` | jobs, raw audio, answer |
 | | `PacketQueue::on_push` (member + call in `push`) | job ids, `tx_queued` |
 | | `PacketQueue::remove_if` (new method) | `tx_stop`, `tx_cancel` |
-| `kiss_tnc_impl.hh` | `fork_tx`, `fork_rx_frame` members; `friend class fork_audio::Harness` | all; the friend gives the harness `tx_queue_`, `set_tx_lockout`, `last_channel_busy_ms_`, `config_` |
+| `kiss_tnc_impl.hh` | `tx_hooks`, `rx_frame_hook` members; `friend class audio_port::Harness` | all; the friend gives the harness `tx_queue_`, `set_tx_lockout`, `last_channel_busy_ms_`, `config_` |
 | | `answer` -> `gcfg.responder`, just before `CsmaGate gate(...)` | fast replies |
-| | `fork_tx.waiting` just after the gate | `tx_waiting` |
-| | `fork_tx.cancelled` at the top of the CSMA wait loop (beacon-yield exit) | stop/cancel during CSMA |
-| | `fork_tx.begin` / `end` around `transmit()` in the burst loop | `tx_started`, `tx_done`, stop on air |
+| | `tx_hooks.waiting` just after the gate | `tx_waiting` |
+| | `tx_hooks.cancelled` at the top of the CSMA wait loop (beacon-yield exit) | stop/cancel during CSMA |
+| | `tx_hooks.begin` / `end` around `transmit()` in the burst loop | `tx_started`, `tx_done`, stop on air |
 | | `transmit(..., raw)` parameter + `else if (raw)` before encoding | `TX_AUDIO` |
-| | `fork_rx_frame` after the frame goes into `rx_history_` | `DATA_RX` |
+| | `rx_frame_hook` after the frame goes into `rx_history_` | `DATA_RX` |
 | `miniaudio_audio.hh` | include `audio-port/hooks.hh`; `g_tx_abort` check at the top of `write()` | `tx_stop` cutting audio |
 | `tnc_ui_state.hh` | include `audio-port/options.hh`; `settings_text()` in the settings writer; `take_setting` in its parser | settings file (TUI, `--attach`) |
-| `tnc_ui.hh` | field ids after `FIELD_RESTART`; `config_tab_of`; enter / click / edit / adjust handlers; `config_field_row` rows 10-11; `draw_fork_audio_port` after the NETWORK tab's Restart | TUI CONFIG > NETWORK > AUDIO PORT |
+| `tnc_ui.hh` | field ids after `FIELD_RESTART`; `config_tab_of`; enter / click / edit / adjust handlers; `config_field_row` rows 10-11; `draw_audio_port_section` after the NETWORK tab's Restart | TUI CONFIG > NETWORK > AUDIO PORT |
 
 Also used without a hook, through public members or the friend: `rx_tap`
 (already upstream, unused there), `is_transmitting()`, `channel_occupancy()`,
@@ -58,7 +58,7 @@ Also used without a hook, through public members or the friend: `rx_tap`
 
 The TUI hooks are the most likely to need re-placing, since upstream
 changes `tnc_ui.hh` often. If the NETWORK tab is rearranged, keep
-`config_field_row` matching what `draw_fork_audio_port` draws.
+`config_field_row` matching what `draw_audio_port_section` draws.
 
 ## Windows
 

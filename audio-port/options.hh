@@ -12,7 +12,7 @@
 #include <cstring>
 #include <string>
 
-namespace fork_audio {
+namespace audio_port {
 
 struct Options {
     bool enabled = true;
@@ -77,4 +77,4 @@ inline std::string settings_text() {
     return b;
 }
 
-}  // namespace fork_audio
+}  // namespace audio_port

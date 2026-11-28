@@ -168,7 +168,7 @@ public:
 
     int write(const float* buffer, int frames) {
         if (stopping_.load(std::memory_order_acquire)) return -1;
-        if (fork_audio::g_tx_abort.load()) { playback_read_pos_.store(playback_write_pos_.load()); return 0; }  // modem73-audio-port
+        if (audio_port::g_tx_abort.load()) { playback_read_pos_.store(playback_write_pos_.load()); return 0; }  // modem73-audio-port
         if (!playback_open_.load(std::memory_order_acquire)) return -1;
         std::shared_lock<std::shared_mutex> lock(playback_rw_, std::try_to_lock);
         if (!lock.owns_lock() || !playback_open_.load(std::memory_order_acquire)) return -1;

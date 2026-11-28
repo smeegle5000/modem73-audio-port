@@ -17,7 +17,7 @@
 
 #include "../kiss_tnc.hh"
 
-namespace fork_audio {
+namespace audio_port {
 
 // Who is queueing a packet on this thread. Set around calls into modem73's
 // queue functions; anything not set is a KISS client (modem73's own RX
@@ -52,10 +52,10 @@ public:
 
     // TX queue push (under modem73's queue lock).
     void on_push(TxPacket& p, size_t queued) {
-        p.fork.epoch = epoch.load();
+        p.job_tag.epoch = epoch.load();
         if (p.beacon) return;
         const PushCtx& ctx = tl_push;
-        bool frag = frag_enabled_() && p.fork.raw == nullptr && p.data.size() >= Frag::HEADER_SIZE &&
+        bool frag = frag_enabled_() && p.job_tag.raw == nullptr && p.data.size() >= Frag::HEADER_SIZE &&
                     p.data[0] == Frag::MAGIC;
         uint8_t fflags = frag ? p.data[4] : 0;
         std::lock_guard<std::mutex> lk(mu_);
@@ -69,7 +69,7 @@ public:
             j.ref = ctx.ref;
             j.source = ctx.source;
             j.kind = ctx.kind;
-            j.epoch = p.fork.epoch;
+            j.epoch = p.job_tag.epoch;
             j.queued_wall = wall_now();
             cJSON* e = event("tx_queued", job, j);
             cJSON_AddStringToObject(e, "source", ctx.source);
@@ -82,13 +82,13 @@ public:
         j.packets++;
         j.last_seen = !frag || !(fflags & Frag::FLAG_MORE_FRAGMENTS);
         if (frag) tl_open_frag_job = j.last_seen ? 0 : job;
-        p.fork.job = job;
-        p.fork.answer = ctx.answer;
+        p.job_tag.job = job;
+        p.job_tag.answer = ctx.answer;
         tl_push.pushed_job = job;
     }
 
     // TX thread hooks.
-    void waiting(const TxTag& t, int quiet_ms, int contention_ms, bool responder) {
+    void waiting(const JobTag& t, int quiet_ms, int contention_ms, bool responder) {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = jobs_.find(t.job);
         if (it == jobs_.end()) return;
@@ -100,7 +100,7 @@ public:
     }
 
     // False if the packet was stopped or cancelled: don't let it on air.
-    bool begin(const TxTag& t) {
+    bool begin(const JobTag& t) {
         std::lock_guard<std::mutex> lk(mu_);
         if (dead_locked(t)) return false;
         auto it = jobs_.find(t.job);
@@ -116,7 +116,7 @@ public:
         return true;
     }
 
-    void end(const TxTag& t, bool sent) {
+    void end(const JobTag& t, bool sent) {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = jobs_.find(t.job);
         if (it == jobs_.end()) return;
@@ -137,7 +137,7 @@ public:
     }
 
     // Stopped (older than the current epoch) or cancelled.
-    bool dead(const TxTag& t) {
+    bool dead(const JobTag& t) {
         std::lock_guard<std::mutex> lk(mu_);
         return dead_locked(t);
     }
@@ -210,7 +210,7 @@ private:
         emit_(e);
         cJSON_Delete(e);
     }
-    bool dead_locked(const TxTag& t) {
+    bool dead_locked(const JobTag& t) {
         return t.epoch < epoch.load() || (t.job && cancelled_.count(t.job));
     }
 
@@ -230,4 +230,4 @@ private:
     uint64_t next_ = 1;
 };
 
-}  // namespace fork_audio
+}  // namespace audio_port

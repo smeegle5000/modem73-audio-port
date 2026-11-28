@@ -219,9 +219,9 @@ public:
     std::function<void(const RxFrameInfo&)> rx_frame_callback;
     std::function<bool(bool on)> external_ptt;
     std::function<void(const float* samples, int n)> rx_tap;
-    fork_audio::TxHooks fork_tx;  // modem73-audio-port
-    std::function<void(const std::vector<uint8_t>&, const RxFrameInfo&)> fork_rx_frame;  // modem73-audio-port
-    friend class fork_audio::Harness;  // modem73-audio-port
+    audio_port::TxHooks tx_hooks;  // modem73-audio-port
+    std::function<void(const std::vector<uint8_t>&, const RxFrameInfo&)> rx_frame_hook;  // modem73-audio-port
+    friend class audio_port::Harness;  // modem73-audio-port
 
     KISSTNC(const TNCConfig& config) : config_(config) {
         // Allocate OFDM encoder/decoder
@@ -868,9 +868,9 @@ private:
                                      pkt.enqueue_ms >= rx_ms &&
                                      pkt.enqueue_ms - rx_ms <= 5000 &&
                                      steady_now_ms() - rx_ms <= 8000;
-                    if (pkt.fork.answer && !(csma_ranked && csma_sync_only)) gcfg.responder = true;  // modem73-audio-port
+                    if (pkt.job_tag.answer && !(csma_ranked && csma_sync_only)) gcfg.responder = true;  // modem73-audio-port
                     CsmaGate gate(gcfg, (uint32_t)gen());
-                    if (fork_tx.waiting) fork_tx.waiting(pkt.fork, gate.quiet_needed_ms(), gate.contention_drawn_ms(), gcfg.responder);  // modem73-audio-port
+                    if (tx_hooks.waiting) tx_hooks.waiting(pkt.job_tag, gate.quiet_needed_ms(), gate.contention_drawn_ms(), gcfg.responder);  // modem73-audio-port
 #ifdef WITH_UI
                     if (g_ui_state) g_ui_state->csma_window_ms = gate.window_ms();
 #endif
@@ -893,7 +893,7 @@ private:
                             beacon_yield = true;
                             break;
                         }
-                        if (fork_tx.cancelled && fork_tx.cancelled(pkt.fork)) { beacon_yield = true; break; }  // modem73-audio-port
+                        if (tx_hooks.cancelled && tx_hooks.cancelled(pkt.job_tag)) { beacon_yield = true; break; }  // modem73-audio-port
                         bool alive = audio_->capture_alive();
                         float level_db = audio_->instant_level_db(carrier_sense_ms);
                         bool allowed = is_tx_allowed();
@@ -1007,10 +1007,10 @@ private:
                         g_ui_state->tx_queue_size = tx_queue_.size();
                     }
 #endif
-                    if (fork_tx.begin) fork_tx.begin(cur.fork);  // modem73-audio-port
+                    if (tx_hooks.begin) tx_hooks.begin(cur.job_tag);  // modem73-audio-port
                     bool sent = transmit(cur.data, cur.oper_mode, first, !have_next,
-                                         cur.beacon, cur.fork.raw.get());  // modem73-audio-port
-                    if (fork_tx.end) fork_tx.end(cur.fork, sent, !have_next);  // modem73-audio-port
+                                         cur.beacon, cur.job_tag.raw.get());  // modem73-audio-port
+                    if (tx_hooks.end) tx_hooks.end(cur.job_tag, sent, !have_next);  // modem73-audio-port
                     if (!have_next) {
                         if (!cur.beacon)
                             last_burst_end = steady_now_ms();
@@ -1485,7 +1485,7 @@ private:
                 while (rx_history_.size() > RX_HISTORY_MAX)
                     rx_history_.pop_front();
             }
-            if (fork_rx_frame) fork_rx_frame(payload, info);  // modem73-audio-port
+            if (rx_frame_hook) rx_frame_hook(payload, info);  // modem73-audio-port
 
 #ifdef WITH_UI
             if (g_ui_state)

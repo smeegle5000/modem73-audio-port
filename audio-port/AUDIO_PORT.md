@@ -163,7 +163,7 @@ which the reply echoes. Every reply has `"reply"` (the command's name) and
 
 | Command | Does | Reply | Status |
 |---|---|---|---|
-| `{"cmd": "hello"}` | optional; nothing depends on it | `fork_version`, `sample_rate`, `sample_index` (now), `features` (list) | yes |
+| `{"cmd": "hello"}` | optional; nothing depends on it | `port_version`, `sample_rate`, `sample_index` (now), `features` (list) | yes |
 | `{"cmd": "subscribe", "rx_audio": false}` | this connection stops (`true`: restarts) getting RX audio. Replies, events and data always come | `ok` | yes |
 
 | `{"cmd": "channel_busy", "ms": 800, "ref": "bell"}` | **busy lease**: the channel counts as busy for `ms` from now (at most 2000). Send again to extend | `ms` (granted, after the 2000 cap), `ref` echoed | yes |

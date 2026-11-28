@@ -106,7 +106,7 @@ def test_hello(a):
     check(r.get("ok") is True and r.get("id") == 7, f"hello reply {r}")
     check(r["sample_rate"] == 48000, "sample_rate")
     check("rx_audio" in r["features"], "features")
-    return f"fork_version {r['fork_version']}, features {r['features']}"
+    return f"port_version {r['port_version']}, features {r['features']}"
 
 
 def test_errors(a):

@@ -62,7 +62,6 @@ changes `tnc_ui.hh` often. If the NETWORK tab is rearranged, keep
 
 ## Windows
 
-The Windows port (MODEM73-WIN) has the same file layout. Port it from
-this branch once Linux works on the radios: the `audio-port/` files need
-Winsock in `audio_port.hh` (sockets, `poll`, the wake pipe), and the same
-hooks go in the same places.
+The Windows port (MODEM73-WIN) has the same file layout, and the same hooks
+go in the same places, plus one extra: Windows 2.5.0 has no `rx_tap`, so it
+gets added as a hook. Full steps: `WINDOWS_PORT.md`.

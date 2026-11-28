@@ -1,4 +1,5 @@
 #include "kiss_tnc_impl.hh"
+#include "fork/start.hh"  // modem73-audio-port
 #ifdef WITH_UI
 #include "tnc_ui.hh"
 #include "attach_client.hh"
@@ -459,6 +460,7 @@ void print_help(const char* prog) {
               << "\nTX blanking:\n"
               << "      --tx-blank          Suppress the decoder during TX (default always on with CSMA)\n"
               << "      --no-tx-blank       Disable TX blanking (only takes effect with --no-csma)\n"
+              << fork_audio::help_text()  // modem73-audio-port
               << "\nSettings are saved to ~/.config/modem73/settings\n";
 }
 
@@ -916,6 +918,7 @@ int main(int argc, char** argv) {
             config.ptt_type = PTTType::NONE;
             cli_set.insert("ptt_type");
             std::cerr << "Warning: --no-rigctl is deprecated, use --ptt none" << std::endl;
+        } else if (fork_audio::take_arg(arg, i, argc, argv)) {  // modem73-audio-port
         } else {
             std::cerr << "Unknown option: " << arg << std::endl;
             print_help(argv[0]);
@@ -2088,6 +2091,7 @@ int main(int argc, char** argv) {
                 if (ctrl) ctrl->notify_rx_frame(info);
             };
         }
+        auto audio_port = fork_audio::start(tnc, config);  // modem73-audio-port
 
 #ifdef WITH_UI
         if (g_use_ui) {

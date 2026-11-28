@@ -15,7 +15,7 @@ static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
 
 namespace fork_audio {
 
-inline const char* FEATURES[] = {"rx_audio", "subscribe", "tx_audio", "jobs"};
+inline const char* FEATURES[] = {"rx_audio", "subscribe", "tx_audio", "jobs", "data"};
 
 // Marks packets the control port queues as source "control".
 inline void tag_control(ControlPort::TNCInterface& ci) {
@@ -45,6 +45,7 @@ public:
         tnc_.rx_tap = nullptr;
         tnc_.tx_queue_.on_push = nullptr;
         tnc_.fork_tx = TxHooks{};
+        tnc_.fork_rx_frame = nullptr;
         port_.stop();
     }
 
@@ -62,6 +63,9 @@ public:
         tnc_.fork_tx.waiting = [this](const TxTag& t, int q, int c, bool r) { jobs_.waiting(t, q, c, r); };
         tnc_.fork_tx.begin = [this](const TxTag& t) { jobs_.begin(t); };
         tnc_.fork_tx.end = [this](const TxTag& t, bool sent) { jobs_.end(t, sent); };
+        tnc_.fork_rx_frame = [this](const std::vector<uint8_t>& payload, const RxFrameInfo& info) {
+            data_rx(payload, info);
+        };
         return true;
     }
 
@@ -87,6 +91,7 @@ private:
         switch (m.type) {
         case T_MSG: return handle_msg(m);
         case T_TX_AUDIO: return handle_tx_audio(m);
+        case T_DATA_TX: return handle_data_tx(m);
         default: return;  // unknown types are skipped
         }
     }
@@ -128,11 +133,7 @@ private:
         ctx.source = "audio";
         ctx.kind = "audio";
         if (h) {
-            const char* ref = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(h, "ref"));
-            if (ref) ctx.ref = ref;
-            ctx.answer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(h, "answer"));
-            const char* label = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(h, "label"));
-            if (label) ui_log(std::string("Audio port: TX clip \"") + label + "\"");
+            read_tx_header(h, ctx);
             cJSON_Delete(h);
         }
         echo_ref(r.j, ctx.ref);
@@ -166,6 +167,70 @@ private:
     }
 
     void send(uint64_t conn, Reply& r) { port_.send_to(conn, r.j); }
+
+    // Header keys shared by TX_AUDIO and DATA_TX.
+    static void read_tx_header(cJSON* h, PushCtx& ctx) {
+        const char* ref = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(h, "ref"));
+        if (ref) ctx.ref = ref;
+        ctx.answer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(h, "answer"));
+        const char* label = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(h, "label"));
+        if (label) ui_log(std::string("Audio port: TX \"") + label + "\"");
+    }
+
+    // A packet for modem73 to encode, through its own queue_data_ex()
+    // (fragmentation, per-packet mode), as the control port's tx does.
+    void handle_data_tx(InMsg& m) {
+        Reply r("tx");
+        const char* body;
+        size_t body_len;
+        const char* err = nullptr;
+        cJSON* h = split_header(m.payload, &body, &body_len, &err);
+        PushCtx ctx;
+        ctx.source = "audio";
+        ctx.kind = "data";
+        int oper_mode = -1;
+        if (h) {
+            read_tx_header(h, ctx);
+            cJSON* om = cJSON_GetObjectItemCaseSensitive(h, "oper_mode");
+            if (cJSON_IsNumber(om)) oper_mode = om->valueint;
+            cJSON_Delete(h);
+        }
+        echo_ref(r.j, ctx.ref);
+        if (err) return send(m.conn, r.fail(err));
+        if (body_len == 0) return send(m.conn, r.fail("empty packet"));
+        if (tnc_.tx_queue_.size() >= 256) return send(m.conn, r.fail("queue full"));
+        uint64_t job;
+        size_t pos;
+        {
+            ScopedPush scope(ctx);
+            pos = tnc_.tx_queue_.size();
+            tnc_.queue_data_ex(std::vector<uint8_t>(body, body + body_len), oper_mode);
+            job = tl_push.pushed_job;
+        }
+        if (!job) return send(m.conn, r.fail("not queued (queue full, or too large to fragment)"));
+        r.ok();
+        cJSON_AddNumberToObject(r.j, "job", (double)job);
+        cJSON_AddNumberToObject(r.j, "queue_pos", (double)pos);
+        send(m.conn, r);
+    }
+
+    // RX thread: a decoded frame and its info, as one DATA_RX to everyone.
+    void data_rx(const std::vector<uint8_t>& payload, const RxFrameInfo& info) {
+        cJSON* j = cJSON_CreateObject();
+        add_rx_frame_fields(j, info);  // same fields as the control port's rx_frame
+        cJSON_AddNumberToObject(j, "sample_index", (double)port_.sample_index());
+        char* txt = cJSON_PrintUnformatted(j);
+        cJSON_Delete(j);
+        size_t hl = txt ? strlen(txt) : 0;
+        std::string s = begin_frame(T_DATA_RX, 4 + hl + payload.size());
+        put_u32le(s, (uint32_t)hl);
+        if (txt) {
+            s.append(txt, hl);
+            cJSON_free(txt);
+        }
+        s.append((const char*)payload.data(), payload.size());
+        port_.broadcast(finish_frame(std::move(s)));
+    }
 
     void handle_msg(InMsg& m) {
         cJSON* cmd = cJSON_ParseWithLength(m.payload.data(), m.payload.size());

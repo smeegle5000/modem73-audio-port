@@ -29,8 +29,8 @@ types it doesn't know.
 |---|---|---|---|---|
 | `0x01` | RX_AUDIO | modem73 -> client | `flags u8`, 3 zero bytes, `sample_index u64`, float32 samples | yes |
 | `0x02` | TX_AUDIO | client -> modem73 | `header_len u32`, JSON header, float32 samples | yes |
-| `0x03` | DATA_TX | client -> modem73 | `header_len u32`, JSON header, packet bytes | *planned* |
-| `0x04` | DATA_RX | modem73 -> client | `header_len u32`, JSON info, packet bytes | *planned* |
+| `0x03` | DATA_TX | client -> modem73 | `header_len u32`, JSON header, packet bytes | yes |
+| `0x04` | DATA_RX | modem73 -> client | `header_len u32`, JSON info, packet bytes | yes |
 | `0x05` | MSG | both | one UTF-8 JSON object: a command, reply or event | yes |
 
 ## RX audio
@@ -80,6 +80,34 @@ Reply, on the submitting connection only:
 or `"ok": false` with an `"error"`: bad header, not a whole number of
 float32 samples, empty clip, `queue full` (256 packets waiting).
 
+## Data packets (`DATA_TX`, `DATA_RX`)
+
+`DATA_TX` sends a packet for modem73 to encode, the way a KISS frame or the
+control port's `tx` does (same queue, same fragmentation with `--frag`),
+but as a job with events. Payload: `header_len u32`, JSON header, packet
+bytes. Header: as `TX_AUDIO` (`ref`, `answer`, `label`) plus `oper_mode`
+(per-packet mode, as the control port's `tx`; default -1 = current mode).
+Reply: the same `{"reply": "tx", ...}` as `TX_AUDIO`.
+
+`DATA_RX` goes to every connection for every frame modem73 decodes, with
+the frame's info and its bytes together. Payload: `header_len u32`, JSON
+info, packet bytes. The info has the same fields as the control port's
+`rx_frame` (`seq`, `time`, `snr`, `ber_pct`, `level_db`, `size`,
+`reassembled`, `modem`, `mode`, `oper_mode`/`robust_mode`/`mfsk_mode`,
+`callsign`, `callsign_source`, probe fields), plus `sample_index`: the RX
+audio position when modem73 finished decoding it (just after the frame
+ended on air).
+
+```json
+{"seq": 812, "time": 1794731240.03, "snr": 14.9, "ber_pct": 0.0, "level_db": -31.2, "size": 26,
+ "reassembled": false, "modem": "ofdm", "mode": "QPSK 1/2 N", "oper_mode": 9,
+ "callsign": "VK6SME", "callsign_source": "phy", "sample_index": 89400000}
+```
+
+The KISS port still gets the same frames for KISS clients. A `DATA_RX`
+also arrives for frames KISS doesn't get (modem73's probes and probe
+replies, flagged `probe` / `probe_reply`).
+
 ## Jobs and events
 
 Everything in modem73's TX queue is a **job** with an id that is unique
@@ -98,7 +126,7 @@ Events go to **every** connection, as MSGs with an `"event"` key:
 ```
 
 - `ref` only appears when the submitter gave one.
-- `source`: `audio` (this port), `kiss`, `control` (control port), `modem`
+- `source`: `audio` (this port: `TX_AUDIO` or `DATA_TX`), `kiss`, `control` (control port), `modem`
   (modem73's own, e.g. probe replies). `kind`: `audio` (a clip) or `data`
   (a packet modem73 encodes).
 - `queue_pos`: packets ahead of it when it was queued. `audio_ms`: clip

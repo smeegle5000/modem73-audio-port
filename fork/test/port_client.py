@@ -284,6 +284,43 @@ def test_fragments(a):
     return f"3000 bytes = 1 job, {waits} CSMA waits, air_ms {ev[-1]['air_ms']}"
 
 
+def data_rx(payload):
+    (hl,) = struct.unpack_from("<I", payload, 0)
+    return json.loads(payload[4:4 + hl]), payload[4 + hl:]
+
+
+def test_data_roundtrip(a):
+    """DATA_TX out; the fake sound card echoes it back; DATA_RX has it with its info."""
+    c = Client(*a)
+    c.cmd({"cmd": "subscribe", "rx_audio": False})
+    c.reply("subscribe")
+    pkt = b"DATA_TX roundtrip " + os.urandom(8).hex().encode()
+    c.send_with_header(T_DATA_TX, {"ref": "d1"}, pkt)
+    r = c.reply("tx")
+    check(r["ok"] and r["ref"] == "d1", f"reply {r}")
+    ev = job_events(c, r["job"])
+    check(ev[0]["kind"] == "data" and ev[-1]["event"] == "tx_done", f"events {ev}")
+    end = time.time() + 20
+    while time.time() < end:
+        t, p = c.read()
+        if t == T_DATA_RX:
+            info, data = data_rx(p)
+            if data == pkt:
+                for k in ("seq", "snr", "mode", "modem", "callsign", "sample_index"):
+                    check(k in info, f"DATA_RX info has no {k}: {info}")
+                check(info["sample_index"] > ev[-1]["sample_index"], "decoded before it was sent?")
+                return f"decoded back: {info['modem']} {info['mode']} SNR {info['snr']:.1f} callsign {info['callsign']!r}"
+    raise AssertionError("no DATA_RX with the packet")
+
+
+def test_data_tx_errors(a):
+    c = Client(*a)
+    c.send_with_header(T_DATA_TX, {"ref": "e"}, b"")
+    r = c.reply("tx")
+    check(not r["ok"] and r["ref"] == "e", f"empty -> {r}")
+    return "empty packet rejected"
+
+
 TESTS = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}
 
 

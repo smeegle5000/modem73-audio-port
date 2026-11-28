@@ -220,6 +220,7 @@ public:
     std::function<bool(bool on)> external_ptt;
     std::function<void(const float* samples, int n)> rx_tap;
     fork_audio::TxHooks fork_tx;  // modem73-audio-port
+    std::function<void(const std::vector<uint8_t>&, const RxFrameInfo&)> fork_rx_frame;  // modem73-audio-port
     friend class fork_audio::Harness;  // modem73-audio-port
 
     KISSTNC(const TNCConfig& config) : config_(config) {
@@ -1483,6 +1484,7 @@ private:
                 while (rx_history_.size() > RX_HISTORY_MAX)
                     rx_history_.pop_front();
             }
+            if (fork_rx_frame) fork_rx_frame(payload, info);  // modem73-audio-port
 
 #ifdef WITH_UI
             if (g_ui_state)

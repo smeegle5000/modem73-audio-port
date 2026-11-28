@@ -211,8 +211,8 @@ public:
     }
 
     // Any thread: an event to every connection.
-    void broadcast(cJSON* obj) {
-        Buf b = msg_frame(obj);
+    void broadcast(cJSON* obj) { broadcast(msg_frame(obj)); }
+    void broadcast(Buf b) {
         {
             std::lock_guard<std::mutex> lk(mu_);
             for (auto& kv : conns_) queue_msg(kv.second, b);

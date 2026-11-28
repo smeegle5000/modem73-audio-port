@@ -19,4 +19,5 @@ sleep 2
 status=0
 TX_RECORD="$work/tx.s16" python3 -I "$here/port_client.py" --port 9774 "$@" || status=$?
 if [ $status -ne 0 ]; then echo "--- modem73 log"; tail -40 "$work/modem73.log"; fi
+if [ -n "$KEEP_LOG" ]; then cp "$work/modem73.log" "$KEEP_LOG"; fi
 exit $status

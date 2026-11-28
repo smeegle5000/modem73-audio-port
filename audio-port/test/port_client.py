@@ -474,6 +474,130 @@ def test_cancel_and_queue(a):
     return "queue lists waiting jobs; cancel drops a waiting one, refuses a started one"
 
 
+EXAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples")
+
+
+def run_example(script, *args, timeout=120):
+    import subprocess
+    r = subprocess.run([sys.executable, os.path.join(EXAMPLES, script), *args],
+                       capture_output=True, text=True, timeout=timeout, cwd=EXAMPLES)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_example_tone(a):
+    code, out = run_example("send_test_tone.py", f"{a[0]}:{a[1]}", "--seconds", "0.5")
+    check(code == 0 and "on air" in out and "done" in out, f"exit {code}:\n{out}")
+    return out.strip().splitlines()[-1].strip()
+
+
+def test_example_record(a):
+    import tempfile
+    import wave
+    with tempfile.TemporaryDirectory() as d:
+        out_wav = os.path.join(d, "rx.wav")
+        code, out = run_example("record_audio_port.py", f"{a[0]}:{a[1]}", "--seconds", "1.5", "--out", out_wav)
+        check(code == 0, f"exit {code}:\n{out}")
+        with wave.open(out_wav) as w:
+            secs = w.getnframes() / w.getframerate()
+            check(w.getframerate() == 48000 and w.getsampwidth() == 2, "WAV format")
+        check(abs(secs - 1.5) < 0.01, f"WAV is {secs:.3f}s")
+        check("fell behind" not in out, out)
+    return f"1.5 s WAV written, sample_index continuous"
+
+
+def bell():
+    sys.path.insert(0, EXAMPLES)
+    import bell103
+    import port
+    return bell103, port
+
+
+def test_bell103_loopback(a):
+    """Bell 103 out as TX_AUDIO, echoed back by the fake sound card, decoded from RX_AUDIO."""
+    bell103, port = bell()
+    out = []
+    for mode, text in (("originate", "CQ CQ DE VK6SME BELL 103"), ("answer", "answer tones 2225/2025")):
+        p = port.Port(f"{a[0]}:{a[1]}")
+        got = bell103.loopback(p, text, mode, quiet=True)
+        p.close()
+        check(got == text.encode(), f"{mode}: decoded {got!r}")
+        out.append(mode)
+    return "decoded back exactly: " + ", ".join(out)
+
+
+def bell_vs_other_tx(a, lease):
+    """A Bell transmission is echoed back; when the Bell receiver decodes its
+    first byte, another client queues a tone. Returns (first byte, Bell
+    carrier off, other TX started) times, the decoded text and leases sent."""
+    import math
+    bell103, port = bell()
+    target = f"{a[0]}:{a[1]}"
+    sender = port.Port(target, rx_audio=False)
+    rx_port = port.Port(target)
+    other = port.Port(target, rx_audio=False)
+    rx = bell103.Receiver(rx_port, "originate", lease=lease, quiet=True, hear_own=True)
+    times = {}
+    orig_byte, orig_carrier = rx._byte, rx._carrier
+    tone_clip = array.array("f", (0.3 * math.sin(2 * math.pi * 800 * i / 48000) for i in range(12000)))
+
+    def on_byte(b):
+        orig_byte(b)
+        if "job" not in times:  # hearing Bell now - someone else wants to transmit
+            times["first_byte"] = time.time()
+            times["job"] = other.tx_audio(tone_clip)
+
+    def on_carrier(on):
+        orig_carrier(on)
+        if not on and "job" in times and "off" not in times:
+            times["off"] = time.time()
+
+    rx.demod.on_byte = on_byte
+    rx.demod.on_carrier = on_carrier
+    text = "busy lease test " * 30  # 16 s: longer than any lockout + CSMA wait
+    job = sender.tx_audio(bell103.modulate(text.encode(), sender.sample_rate))
+    list(sender.job_events(job))  # the Bell clip is out; its echo follows
+    times["bell_tx_done"] = time.time()
+    end = time.time() + 30
+    while time.time() < end and "off" not in times:
+        r = rx_port.read(timeout=0.5)
+        if r and r[0] == port.RX_AUDIO:
+            rx.audio(*port.rx_audio(r[1]))
+    check("job" in times and "off" in times, f"no Bell carrier decoded: {times}")
+    st = other.read_msg(lambda m: m.get("event") == "tx_started" and m.get("job") == times["job"], 60)
+    times["started"] = st["t"]  # modem73's clock: same machine
+    list(other.job_events(times["job"]))
+    decoded = b"".join(rx.messages)
+    # when the Bell would have ended: its data bits after the first byte, plus the tail
+    times["bell_end"] = times["first_byte"] + (len(text) * 10 + 30) / bell103.BAUD
+    if os.environ.get("DEBUG_TIMES"):
+        print({k: round(v - times["bell_tx_done"], 2) for k, v in times.items() if k != "job"},
+              "decoded", len(decoded))
+    for p in (sender, rx_port, other):
+        p.close()
+    time.sleep(4)  # let the echoes of this run play out
+    return times, decoded, rx.leases
+
+
+def test_bell103_lease(a):
+    """In sync-only CSMA modem73 can't hear Bell. Without a busy lease
+    another client's TX goes out over a Bell transmission being received;
+    with the Bell receiver holding leases it waits until the Bell ends."""
+    control(a, {"cmd": "set_config", "csma_sync_only": True})
+    try:
+        t, decoded, _ = bell_vs_other_tx(a, lease=False)
+        collided = t["bell_end"] - t["started"]
+        check(collided > 0.5, "without leases the other TX should have keyed over the Bell "
+              f"(started {-collided:+.1f}s from its end)")
+        t, decoded, leases = bell_vs_other_tx(a, lease=True)
+        check(b"busy lease test " * 30 in decoded, f"decoded {decoded!r}")
+        check(t["started"] > t["off"], f"with leases the other TX still started "
+              f"{t['off'] - t['started']:.2f}s before the Bell ended")
+    finally:
+        control(a, {"cmd": "set_config", "csma_sync_only": False})
+    return (f"sync-only CSMA: no lease -> other TX keyed {collided:.1f}s before the Bell ended; "
+            f"{leases} leases -> it waited until {t['started'] - t['off']:.1f}s after")
+
+
 TESTS = {name[5:]: f for name, f in globals().items() if name.startswith("test_")}
 
 

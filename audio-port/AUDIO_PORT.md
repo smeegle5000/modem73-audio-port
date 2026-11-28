@@ -253,6 +253,9 @@ while True:
         print(json.loads(p))
 ```
 
+Examples: `audio-port/examples/` - a test tone, an RX recorder, and a
+Bell 103 modem (send / receive with busy leases / loopback). See its README.
+
 Tests: `audio-port/test/run_tests.sh` starts a throwaway modem73 (spare ports,
-`--ptt none`, `audio-port/test/fake_audio.py` as its sound card) and runs
-`audio-port/test/port_client.py` against it.
+`--ptt none`, `audio-port/test/fake_audio.py --echo` as its sound card) and runs
+`audio-port/test/port_client.py` against it, including the examples.

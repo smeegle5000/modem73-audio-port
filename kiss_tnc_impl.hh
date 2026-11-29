@@ -1127,6 +1127,7 @@ private:
 
         if (beacon) {
             ui_log("TX: presence tone");
+        } else if (raw) { ui_log("TX: " + audio_port::clip_mode(raw->size(), config_.sample_rate));  // modem73-audio-port
         } else if (oper_mode_override >= 0) {
             ui_log("TX: " + std::to_string(data.size()) + " bytes (mode override)");
         } else {
@@ -1152,6 +1153,7 @@ private:
                 : config_.modem_type == 1
                     ? MFSK_MODE_NAMES[config_.mfsk_mode]
                     : ofdm_mode_name(tx_mode);
+            if (raw) mname = audio_port::clip_mode(raw->size(), config_.sample_rate);  // modem73-audio-port
             g_ui_state->add_packet(true, data.size(), 0, -1.0f, mname);
         }
 #endif

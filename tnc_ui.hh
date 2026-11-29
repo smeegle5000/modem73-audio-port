@@ -3251,12 +3251,14 @@ private:
                 attroff(COLOR_PAIR(1) | A_BOLD);
             }
             
+            if (const char* len = audio_port::clip_len(pkt.mode)) { attron(A_BOLD); printw("%5s ", len); attroff(A_BOLD); } else {  // modem73-audio-port
             attron(A_BOLD);
             printw("%4d", pkt.size);
             attroff(A_BOLD);
             attron(A_DIM);
             addstr("B ");
             attroff(A_DIM);
+            }  // modem73-audio-port
             
 
 
@@ -3319,6 +3321,7 @@ private:
                     attroff(COLOR_PAIR(2));
             }
             attron(A_DIM);
+            if (!audio_port::clip_len(sp.mode))  // modem73-audio-port
             printw("  %dB", sp.size);
             attroff(A_DIM);
         }
@@ -5822,6 +5825,7 @@ private:
             char pbuf[64];
             if (rw > 3) {
                 snprintf(pbuf, sizeof(pbuf), "%4dB", pkt.size);
+                if (const char* len = audio_port::clip_len(pkt.mode)) snprintf(pbuf, sizeof(pbuf), "%5s", len);  // modem73-audio-port
                 mvaddnstr(ry, c2 + 3, pbuf, rw - 3);
             }
 

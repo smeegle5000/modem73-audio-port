@@ -7,7 +7,10 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <cstdio>
+#include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace audio_port {
@@ -35,5 +38,18 @@ struct TxHooks {
 // so the transmission in progress ends at once through modem73's normal
 // tail and PTT-off path (tx_stop).
 inline std::atomic<bool> g_tx_abort{false};
+
+// An audio clip's entry in the TUI's packet list: mode "AUDIO 2.0s", size 0.
+// clip_len() gives the "2.0s" part back to the list, so it shows the
+// length in place of the byte count (nullptr = not a clip).
+inline std::string clip_mode(size_t samples, int sample_rate) {
+    char b[32];
+    double s = sample_rate > 0 ? (double)samples / sample_rate : 0.0;
+    snprintf(b, sizeof b, s < 100 ? "AUDIO %.1fs" : "AUDIO %.0fs", s);
+    return b;
+}
+inline const char* clip_len(const std::string& mode) {
+    return mode.compare(0, 6, "AUDIO ") == 0 ? mode.c_str() + 6 : nullptr;
+}
 
 }  // namespace audio_port

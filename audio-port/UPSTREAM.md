@@ -25,7 +25,7 @@ adds its own version of something, switch to theirs rather than carry both.
 A conflict means upstream changed the lines next to a hook. Put the hook
 back in the same place in the new code; the hooks hold no logic. Then
 check that every hook below is still there (the grep above should list
-about 45 lines). The tests catch a hook that is missing or misplaced.
+about 50 lines). The tests catch a hook that is missing or misplaced.
 
 ## The hooks, and what breaks without them
 
@@ -47,9 +47,11 @@ about 45 lines). The tests catch a hook that is missing or misplaced.
 | | `tx_hooks.begin` / `end` around `transmit()` in the burst loop | `tx_started`, `tx_done`, stop on air |
 | | `transmit(..., raw)` parameter + `else if (raw)` before encoding | `TX_AUDIO` |
 | | `rx_frame_hook` after the frame goes into `rx_history_` | `DATA_RX` |
+| | `transmit()`: `else if (raw)` log line, and `mname` for raw clips before `add_packet` | clips show as `AUDIO 2.0s` in the log and packet list |
 | `miniaudio_audio.hh` | include `audio-port/hooks.hh`; `g_tx_abort` check at the top of `write()` | `tx_stop` cutting audio |
 | `tnc_ui_state.hh` | include `audio-port/options.hh`; `settings_text()` in the settings writer; `take_setting` in its parser | settings file (TUI, `--attach`) |
-| `tnc_ui.hh` | field ids after `FIELD_RESTART`; `config_tab_of`; enter / click / edit / adjust handlers; `config_field_row` rows 10-11; `draw_audio_port_section` after the NETWORK tab's Restart | TUI CONFIG > NETWORK > AUDIO PORT |
+| `tnc_ui.hh` | `clip_len` at the 3 places a packet's size is printed (RECENT list, its selected-line detail, the compact list) | clip length instead of `0B` |
+| | field ids after `FIELD_RESTART`; `config_tab_of`; enter / click / edit / adjust handlers; `config_field_row` rows 10-11; `draw_audio_port_section` after the NETWORK tab's Restart | TUI CONFIG > NETWORK > AUDIO PORT |
 
 Also used without a hook, through public members or the friend: `rx_tap`
 (already upstream, unused there), `is_transmitting()`, `channel_occupancy()`,

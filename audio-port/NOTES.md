@@ -138,7 +138,13 @@ Use `pgrep -af 'fake_audio|modem73 -h'`, and don't `pkill` from a shell
 whose own command line matches the pattern. That killed a test shell
 once.
 
-## Bench testing plan (not started)
+## Bench testing plan
+
+**2026-11-29:** Bell 103 loopback worked both ways on the radios.
+`examples/bench.py` (`-r` on one station, `-s` on the other) now runs the
+rest automatically, coordinating over the air: timing, data/frag, answer,
+leases, stop/cancel, KISS, soak, plus the TUI check. See
+`examples/README.md`. The steps below are the plan it covers.
 
 1. Install this build on station A, with spare ports first and then the
    real ones. Station B keeps its current build for now.

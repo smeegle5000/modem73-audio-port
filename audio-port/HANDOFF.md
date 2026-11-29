@@ -6,6 +6,8 @@ Linux box (`modem73-fork/CLAUDE.md`, `BACKGROUND.md`, `SPEC_DRAFT.md`,
 `reference/`). This file carries what matters from them. Written
 2026-11-29.
 
+**Making the Windows release?** Read `WINDOWS_RELEASE.md` after this file.
+
 Read in this order:
 1. this file;
 2. `WINDOWS_PORT.md`, if doing the Windows port;

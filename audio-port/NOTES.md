@@ -4,7 +4,7 @@ These notes are for picking the work up later, or for chasing something
 odd in bench testing. The wire format and commands are in `AUDIO_PORT.md`.
 `UPSTREAM.md` covers the hooks in modem73's files and rebasing.
 `examples/README.md` covers the example scripts and test coverage, and
-`WINDOWS_PORT.md` covers the Windows build. Current as of 2026-11-28,
+`WINDOWS_PORT.md` covers the Windows build, and `HANDOFF.md` is the starting point for a new session. Current as of 2026-11-28,
 commit `cb26c36` on branch `audio-port`.
 
 ## State of things

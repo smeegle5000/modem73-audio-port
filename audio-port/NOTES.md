@@ -19,6 +19,15 @@ commit `cb26c36` on branch `audio-port`.
 - The Windows build is in `smeegle5000/modem73-win-audio-port`.
 - Not done yet:
   - `frag` on air (fragmentation was off on both stations);
+  - Linux binaries for other distros. The v2.5.0-audio-port Linux binary
+    was built on Fedora 44 and needs glibc 2.43 (`sqrtf`, `log10f`,
+    `__isoc23_strtol` and friends, from the newer headers), so it won't
+    start on Debian 12/13 or Ubuntu 24.04. To fix it, build in an older
+    distro's container (podman is on the Linux box), e.g. `debian:12`,
+    which runs on everything newer. apt packages for that build:
+    `libhamlib4 libncursesw6` on Debian 12 / Ubuntu 22.04, and
+    `libhamlib4t64 libncursesw6` on Debian 13 / Ubuntu 24.04+. The Fedora
+    binary only needs `hamlib ncurses-libs` directly.
   - modem73_chat's `ports.py` moved onto the new port. That's a change in
     the modem73_chat project, so say so when starting it.
   - the `channel` event. It's in `SPEC_DRAFT.md` but not built.

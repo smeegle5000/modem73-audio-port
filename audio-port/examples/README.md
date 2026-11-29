@@ -191,7 +191,8 @@ was seen and records the answer.
 | `--only` | all | comma-separated tests to run |
 | `--one-way` | off | only S->R, not R->S as well |
 | `--level` | `0.5` | test tone and Bell level |
-| `--chunk` | `200` | largest control packet; lower it if modem73 refuses them in a slow mode |
+| `--control` | `127.0.0.1:8073` | this station's control port: `get_config`'s `payload_size` sizes the control packets to fit the mode |
+| `--chunk` | `200` | largest control packet. It's lowered to fit the mode, and if modem73 still drops one as too big, the message is sent again in smaller pieces |
 | `--auto` | off | answer every prompt "y" (for trying it without radios, below) |
 
 > It **keys both radios**, repeatedly, for about 25 minutes with the

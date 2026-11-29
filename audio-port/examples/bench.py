@@ -150,7 +150,8 @@ class ToneTrack:
 class Station:
     def __init__(self, a, role):
         self.role = role
-        self.chunk = a.chunk
+        self.chunk_max = self.chunk = a.chunk
+        self.control_target = a.control
         self.level = a.level
         self.kiss_target = a.kiss
         self.auto = a.auto
@@ -186,6 +187,7 @@ class Station:
             self._msg(m)
         self.p.pending = []
         self.hello = self.command({"cmd": "hello"})
+        self.fit_chunk()
         self.log_f = open(f"bench-{role.lower()}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "w")
 
     def log(self, obj):
@@ -275,7 +277,7 @@ class Station:
             if role == self.role:
                 return
             self.link = {"snr": info.get("snr"), "mode": info.get("mode")}
-            key = (role, sess, n)
+            key = (role, sess, n, cnt)  # a re-send in smaller pieces has another cnt
             parts = self.parts.setdefault(key, {})
             parts[i] = data[15:]
             if len(parts) == cnt:
@@ -294,8 +296,6 @@ class Station:
             self.events.setdefault(m.get("job"), []).append(m)
             if m["event"] == "tx_queued" and m.get("source") == "kiss":
                 self.kiss_jobs.append(m["job"])
-            if m["event"] == "tx_dropped" and m.get("job") in self.ctl_jobs and m.get("reason") == "error":
-                print("(!) modem73 refused a control packet: try a smaller --chunk")
         elif m.get("reply") != "channel_busy":
             self.replies.append(m)
 
@@ -400,19 +400,74 @@ class Station:
         return got[0].strip()
 
     # ---- control messages over the air ----
+    def mode_capacity(self):
+        """Largest packet modem73 can send in its current mode, from the
+        control port's get_config (payload_size less the 2-byte length
+        prefix), or None if the control port can't be reached."""
+        try:
+            c = socket.create_connection(parse_target(self.control_target, 8073), timeout=3)
+        except OSError:
+            return None
+        try:
+            req = json.dumps({"cmd": "get_config"}).encode()
+            c.sendall(struct.pack(">I", len(req)) + req)
+            buf, end = b"", time.time() + 3
+            while time.time() < end:
+                c.settimeout(max(0.1, end - time.time()))
+                chunk = c.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while len(buf) >= 4 and len(buf) >= 4 + struct.unpack_from(">I", buf)[0]:
+                    (ln,) = struct.unpack_from(">I", buf)
+                    m, buf = json.loads(buf[4:4 + ln]), buf[4 + ln:]
+                    if isinstance(m, dict) and "payload_size" in m:
+                        return int(m["payload_size"]) - 2
+        except (OSError, ValueError):
+            pass
+        finally:
+            c.close()
+        return None
+
+    def fit_chunk(self):
+        cap = self.mode_capacity()
+        if cap:
+            self.chunk = max(24, min(self.chunk_max, cap))
+            print(f"control packets up to {self.chunk} bytes (mode carries {cap})")
+        else:
+            print(f"control port {self.control_target} not reachable: control packets up to "
+                  f"{self.chunk} bytes, smaller if modem73 drops them")
+        return cap
+
     def send_ctrl(self, msg, sess, n):
+        """Send one message, in pieces that fit the mode. Waits until they're
+        on air; if modem73 drops a piece as too big for the mode, sends the
+        whole message again in smaller pieces."""
         body = zlib.compress(json.dumps(msg, separators=(",", ":")).encode())
-        size = max(16, self.chunk - 15)
-        parts = [body[i:i + size] for i in range(0, len(body), size)] or [b""]
-        jobs = []
-        for i, part in enumerate(parts):
-            head = MAGIC_C + self.role.encode() + sess.encode() + struct.pack(">IBB", n, i, len(parts))
-            r = self.data_tx(head + part, ref="bench-ctl")
-            if r.get("ok"):
-                self.ctl_jobs.add(r["job"])
-                jobs.append(r["job"])
-            else:
-                print(f"(!) control packet refused: {r.get('error')}")
+        for attempt in range(5):
+            size = max(8, self.chunk - 15)
+            parts = [body[i:i + size] for i in range(0, len(body), size)] or [b""]
+            jobs, sizes = [], {}
+            for i, part in enumerate(parts):
+                head = MAGIC_C + self.role.encode() + sess.encode() + struct.pack(">IBB", n, i, len(parts))
+                r = self.data_tx(head + part, ref="bench-ctl")
+                if r.get("ok"):
+                    self.ctl_jobs.add(r["job"])
+                    jobs.append(r["job"])
+                    sizes[r["job"]] = len(head) + len(part)
+                else:
+                    print(f"(!) control packet refused: {r.get('error')}")
+            self.wait(lambda: all(self.finished(j) for j in jobs), 180)
+            too_big = [sizes[j] for j in jobs if self.summary(j).get("drop") == "error"]
+            if not too_big:
+                return jobs
+            old = self.chunk
+            cap = self.mode_capacity()
+            self.chunk = max(24, min(cap, max(too_big) - 1) if cap else int(max(too_big) * 0.75))
+            print(f"(!) modem73 dropped a {max(too_big)}-byte control packet (too big for the mode?): "
+                  f"sending it again in pieces of up to {self.chunk} bytes")
+            if self.chunk >= old and attempt:
+                break
         return jobs
 
     # ---- actions: each returns (result, post); post runs after the result is sent ----
@@ -976,9 +1031,11 @@ def main():
     g.add_argument("-r", action="store_true", help="follow the other station's run")
     ap.add_argument("--port", default="127.0.0.1:8074", help="this station's audio port")
     ap.add_argument("--kiss", default="127.0.0.1:8001", help="this station's KISS port (kiss test)")
+    ap.add_argument("--control", default="127.0.0.1:8073",
+                    help="this station's control port (to size control packets for the mode)")
     ap.add_argument("--level", type=float, default=0.5, help="test tone and Bell level, 0..1")
     ap.add_argument("--soak", type=float, default=3.0, help="soak test length, minutes")
-    ap.add_argument("--chunk", type=int, default=200, help="largest control packet, bytes")
+    ap.add_argument("--chunk", type=int, default=200, help="largest control packet, bytes (fitted to the mode)")
     ap.add_argument("--only", help=f"comma-separated tests to run: {','.join(TESTS)}")
     ap.add_argument("--one-way", action="store_true", help="only S->R, not R->S as well")
     ap.add_argument("--auto", action="store_true", help="answer every prompt 'y' (testing without radios)")

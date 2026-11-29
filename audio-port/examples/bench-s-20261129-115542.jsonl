@@ -1,0 +1,2 @@
+{"test": "timing", "dir": "S->R", "verdict": "PASS", "text": "heard 2005 ms (+5 ms), peak 0.029; on air 3001 ms for a 2000 ms clip (1001 ms of lead tone, PTT lead/tail), CSMA drew 250+524 ms, TX flag 3008 ms", "data": [{"job": 13, "waits": [[250, 524, true]], "src": "audio", "start": 256360448, "start_t": 1795924570.065838, "done": 256504832, "air": 3001, "flag": 3008, "clip": 2000}, [[7808, 2005, 0.029, false]]], "t": 1795924596.968}
+{"test": "tui", "dir": "at S", "verdict": "PASS", "text": "operator: 'y'", "data": null, "t": 1795924749.119}

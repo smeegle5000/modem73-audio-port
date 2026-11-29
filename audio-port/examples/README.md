@@ -209,7 +209,7 @@ was seen and records the answer.
 | `timing` | X sends a 2 s tone (843.75 Hz, clear of Bell and of modem73's 1500 Hz lead tone) | Y heard 2000 ms ± 120 ms, no clipping. Also shows CSMA's draw, `air_ms`, the lead/tail overhead and X's own TX flag. |
 | `tui` | after `timing`, each station's operator checks the TUI | `TX  2.0s` in RECENT and AUDIO PORT on (answer `s` if there's no TUI) |
 | `data` | 5 DATA_TX packets | Y got all 5 as DATA_RX, with SNR, BER and mode shown |
-| `frag` | one 3000-byte DATA_TX | one job, received whole (same CRC). Reported as skipped if the sender has no `--frag`. |
+| `frag` | one 3000-byte DATA_TX | one job, received whole (same CRC). Skipped without sending if either station has fragmentation off (read from its control port), or if the sender refuses the packet. |
 | `answer` | Y replies to X's 1 s prompt tone, with `answer` and without | with `answer`, `responder` is true. The time to key up is shown for both. |
 | `lease` | X sends 12 s of Bell 103; Y's Bell receiver holds busy leases, and Y queues a tone 2 s into the Bell | Y's tone waits until the Bell has ended. Then again with leases off, for comparison (shown as INFO). |
 | `stop` | **manual**: X's operator watches X's radio. A 10 s tone, `tx_stop` 4 s after PTT on, then a 1 s tone | the tone was cut, `tx_dropped` `stopped`, the 1 s tone went out, and the operator saw the radio unkey |
@@ -247,6 +247,12 @@ the prompts:
   So an operator at R can take as long as they like.
 - After 4 silences in a row, S asks its operator whether to retry, skip
   that test or quit.
+- When R finishes its part of a test, it sends its result ("done") at
+  once, so S never sits waiting to see something that isn't going to
+  happen (a packet R's modem73 dropped, say). If "done" is lost, S asks
+  for the result. R holds "done" back when S is the one measuring right
+  after R's transmission (the `answer` and `lease` tests), so that packet
+  doesn't get in the way.
 
 A test whose own tone or packet was lost shows as FAIL ("heard no
 tone"). Run just that test again with `--only`. Ctrl-C on either

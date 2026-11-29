@@ -51,6 +51,7 @@ from send_test_tone import tone
 TONE_HZ = 843.75   # a bin centre at 12 kHz / 256; clear of Bell and of modem73's 1500 Hz lead tone
 MAGIC_C = b"M73C"  # control messages between the two scripts
 MAGIC_D = b"M73D"  # test data packets
+POST_ACTIONS = {"tone", "bell", "data_send", "big", "answer", "lease", "stop", "cancel", "kiss", "soak"}
 BUSY_POLL_S = 60   # while the other side says "busy", ask again this often
 TESTS = ["timing", "data", "answer", "lease", "stop", "kiss", "soak"]
 OTHER = {"S": "R", "R": "S"}
@@ -415,9 +416,14 @@ class Station:
 
     # ---- control messages over the air ----
     def mode_capacity(self):
-        """Largest packet modem73 can send in its current mode, from the
-        control port's get_config (payload_size less the 2-byte length
-        prefix), or None if the control port can't be reached."""
+        """Largest packet modem73 can send in its current mode (payload_size
+        less the 2-byte length prefix), or None if the control port can't be
+        reached."""
+        cfg = self.get_config()
+        return int(cfg["payload_size"]) - 2 if cfg and "payload_size" in cfg else None
+
+    def get_config(self):
+        """The control port's get_config, or None if it can't be reached."""
         try:
             c = socket.create_connection(parse_target(self.control_target, 8073), timeout=3)
         except OSError:
@@ -436,7 +442,7 @@ class Station:
                     (ln,) = struct.unpack_from(">I", buf)
                     m, buf = json.loads(buf[4:4 + ln]), buf[4 + ln:]
                     if isinstance(m, dict) and "payload_size" in m:
-                        return int(m["payload_size"]) - 2
+                        return m
         except (OSError, ValueError):
             pass
         finally:
@@ -444,7 +450,9 @@ class Station:
         return None
 
     def fit_chunk(self):
-        cap = self.mode_capacity()
+        cfg = self.get_config()
+        self.frag = cfg.get("fragmentation_enabled") if cfg else None  # None = don't know
+        cap = int(cfg["payload_size"]) - 2 if cfg and "payload_size" in cfg else None
         if cap:
             self.chunk = max(24, min(self.chunk_max, cap))
             print(f"control packets up to {self.chunk} bytes (mode carries {cap})")
@@ -503,7 +511,7 @@ class Station:
             return {"err": f"{type(e).__name__}: {e}"}, None
 
     def a_hello(self, **_):
-        return {"rate": self.rate, "v": self.hello.get("port_version"),
+        return {"rate": self.rate, "v": self.hello.get("port_version"), "frag": self.frag,
                 "os": platform.system(), "idx": self.idx}, None
 
     def a_bye(self, **_):
@@ -768,7 +776,9 @@ class Follower:
         st, n = self.st, m["n"]
         if m["a"] != "collect":
             st.post_result = None  # never hand back an older test's result
-        res, post = st.act(m["a"], m.get("x", {}))
+        x = dict(m.get("x", {}))
+        notify = x.pop("_notify", True)
+        res, post = st.act(m["a"], x)
         st.log({"do": m["a"], "x": m.get("x"), "res": res})
         self.done_n, self.done = n, {"t": "res", "s": self.sess, "n": n, "d": res}
         jobs = st.send_ctrl(self.done, self.sess, n)
@@ -782,6 +792,10 @@ class Follower:
             except Exception as e:
                 st.post_result = {"err": f"{type(e).__name__}: {e}"}
             st.log({"post": m["a"], "r": st.post_result})
+            # tell S straight away, so it needn't wait to see the end or ask
+            # ("collect" still works if this is lost)
+            if notify:
+                st.send_ctrl({"t": "done", "s": self.sess, "n": n, "d": st.post_result}, self.sess, n)
 
 
 # ---- -s: run the tests --------------------------------------------------------
@@ -795,6 +809,7 @@ class Leader:
         self.results = []
         self.tui_checked = set()
         self.tag_n = 0
+        self.remote_n, self.remote_notify = None, True
 
     def tag(self, name):
         self.tag_n += 1
@@ -844,23 +859,45 @@ class Leader:
                 raise Quit()
             misses = 0
 
-    def on(self, who, action, **x):
+    def on(self, who, action, notify=True, **x):
         """Run an action at S (here) or R (over the air). Its post part, if
-        any, runs at R straight away and at S on finish("S")."""
+        any, runs at R straight away and at S on finish("S"). notify=False:
+        R mustn't send "done" when it finishes (S is measuring something
+        that a packet from R would get in the way of); S asks instead."""
         if who == "S":
             res, post = self.st.act(action, x)
             if post:
                 self.post = post
         else:
-            res = self.call(action, x)
+            res = self.call(action, dict(x, _notify=notify) if action in POST_ACTIONS else x)
+            if action in POST_ACTIONS:
+                self.remote_n = self.n  # its "done" message will carry this n
+                self.remote_notify = notify
         if "err" in res:
             raise RuntimeError(f"'{action}' at {who}: {res['err']}")
         return res
+
+    def done_msg(self):
+        for m in self.st.ctrl:
+            if m.get("t") == "done" and m.get("s") == self.sess and m.get("n") == self.remote_n:
+                return m
+        return None
+
+    def wait_remote(self, cond, timeout):
+        """Wait until we see the other station's part happen (cond), or it
+        says it's done, or timeout."""
+        self.st.wait(lambda: cond() or self.done_msg() is not None, timeout)
 
     def finish(self, who, timeout=60):
         if who == "S":
             post, self.post = self.post, None
             return post() if post else {}
+        if self.done_msg() is None and self.remote_notify:
+            self.st.wait(lambda: self.done_msg() is not None, 15)  # it usually follows straight on
+        m = self.done_msg()
+        if m is not None:
+            self.st.ctrl.remove(m)
+            return m.get("d") or {}
         return self.call("collect", {}, timeout).get("r") or {}
 
     def ask_at(self, who, q):
@@ -882,7 +919,7 @@ class Leader:
         m = self.on(Y, "mark")
         self.on(X, "tone", sec=2.0, ref="timing")
         if X == "R":
-            self.st.wait(lambda: self.st.heard_count(m["idx"]) > 0, 120)
+            self.wait_remote(lambda: self.st.heard_count(m["idx"]) > 0, 120)
         sx = self.finish(X, timeout=120)
         self.st.settle(2)
         segs = self.on(Y, "tones", since=m["idx"])["segs"]
@@ -912,7 +949,7 @@ class Leader:
         m = self.on(Y, "mark")
         self.on(X, "data_send", count=5, size=48, tag=tag)
         if X == "R":
-            self.st.wait(lambda: len(self.st.data_since(m["idx"], tag)) >= 5, 300)
+            self.wait_remote(lambda: len(self.st.data_since(m["idx"], tag)) >= 5, 300)
         sx = self.finish(X, timeout=300)
         self.st.settle(3)
         pk = self.on(Y, "data_rx", since=m["idx"], tag=tag)["pk"]
@@ -921,11 +958,16 @@ class Leader:
         v = "PASS" if len(pk) >= 5 else "FAIL"
         self.record("data", d, v, f"{len(pk)}/5 received in {mode}: SNR/BER {info}; "
                                   f"on air {sx.get('air')} ms; dropped {sx.get('drop')}", [sx, pk])
+        frag = {"S": self.st.frag, "R": self.r_frag}
+        off = [w for w in ("S", "R") if frag[w] is False]
+        if off:  # both ends need it: skip without sending 3000 bytes for nothing
+            return self.record("frag", d, "INFO", "skipped: fragmentation is off at "
+                                                  + " and ".join(off) + " (modem73 --frag on both)")
         tag = self.tag("big")
         m = self.on(Y, "mark")
         self.on(X, "big", size=3000, tag=tag)
         if X == "R":
-            self.st.wait(lambda: len(self.st.data_since(m["idx"], tag)) >= 1, 600)
+            self.wait_remote(lambda: len(self.st.data_since(m["idx"], tag)) >= 1, 600)
         bx = self.finish(X, timeout=600)
         if bx.get("err") or bx.get("drop") == "error":
             return self.record("frag", d, "INFO", f"skipped: the sender refused 3000 bytes "
@@ -943,13 +985,13 @@ class Leader:
         for flag in (True, False):
             self.on(Y, "answer", answer=flag, timeout=90)
             m = self.st.idx
-            self.on(X, "tone", sec=1.0, ref="prompt")
+            self.on(X, "tone", notify=(Y != "S"), sec=1.0, ref="prompt")  # S replies to it
             if Y == "S":
                 ry = self.finish("S")
                 self.finish("R", timeout=60)
             else:
                 self.finish("S")
-                self.st.wait(lambda: self.st.heard_count(m) >= 1, 120)
+                self.wait_remote(lambda: self.st.heard_count(m) >= 1, 120)
                 ry = self.finish("R", timeout=90)
             if ry.get("err") or "start" not in ry:
                 self.record("answer", d, "FAIL", f"answer={flag}: {ry.get('err') or ry}", ry)
@@ -971,13 +1013,13 @@ class Leader:
         for lease in (True, False):
             self.on(Y, "lease", lease=lease, chars=chars, after=2.0, timeout=120)
             m = self.st.idx
-            self.on(X, "bell", chars=chars)
+            self.on(X, "bell", notify=(Y != "S"), chars=chars)  # S keys up after it
             if Y == "S":
                 ry = self.finish("S")
                 bx = self.finish("R", timeout=120)
             else:
                 bx = self.finish("S")
-                self.st.wait(lambda: self.st.heard_count(m) >= 1, 25)
+                self.wait_remote(lambda: self.st.heard_count(m) >= 1, 25)
                 ry = self.finish("R", timeout=120)
             if ry.get("err") or "start" not in ry or "clip" not in bx:
                 self.record("lease", d, "FAIL", f"leases {'on' if lease else 'off'}: {ry.get('err') or ry}",
@@ -1003,7 +1045,7 @@ class Leader:
         m = self.on(Y, "mark")
         self.on(X, "stop", sec=10.0, after=4.0)
         if X == "R":
-            self.st.wait(lambda: self.st.heard_count(m["idx"]) >= 2, 120)
+            self.wait_remote(lambda: self.st.heard_count(m["idx"]) >= 2, 120)
         sx = self.finish(X, timeout=120)
         self.st.settle(3)
         segs = self.on(Y, "tones", since=m["idx"])["segs"]
@@ -1036,7 +1078,7 @@ class Leader:
         m = self.on(Y, "mark")
         self.on(X, "kiss", tag=tag)
         if X == "R":
-            self.st.wait(lambda: len(self.st.data_since(m["idx"], tag)) >= 1, 120)
+            self.wait_remote(lambda: len(self.st.data_since(m["idx"], tag)) >= 1, 120)
         kx = self.finish(X, timeout=120)
         if kx.get("err"):
             return self.record("kiss", d, "INFO", f"skipped: {kx['err']}", kx)
@@ -1075,6 +1117,7 @@ class Leader:
             except Skip:
                 continue
         self.r_rate = info.get("rate") or 48000
+        self.r_frag = info.get("frag")
         print(f"the other station answered: {info.get('os')}, audio port v{info.get('v')}, "
               f"{info.get('rate')} Hz; link {round(st.link.get('snr') or 0, 1)} dB in {st.link.get('mode')}")
         dirs = [("S", "R"), ("R", "S")][:1 if a.one_way else 2]

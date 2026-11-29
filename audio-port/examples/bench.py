@@ -51,6 +51,7 @@ from send_test_tone import tone
 TONE_HZ = 843.75   # a bin centre at 12 kHz / 256; clear of Bell and of modem73's 1500 Hz lead tone
 MAGIC_C = b"M73C"  # control messages between the two scripts
 MAGIC_D = b"M73D"  # test data packets
+BUSY_POLL_S = 60   # while the other side says "busy", ask again this often
 TESTS = ["timing", "data", "answer", "lease", "stop", "kiss", "soak"]
 OTHER = {"S": "R", "R": "S"}
 
@@ -155,6 +156,7 @@ class Station:
         self.level = a.level
         self.kiss_target = a.kiss
         self.auto = a.auto
+        self.auto_delay = a.auto_delay
         self.p = Port(a.port)
         orig = self.p.send
 
@@ -181,6 +183,9 @@ class Station:
         self.ctl_jobs = set()
         self.link = {}
         self.post_result = None
+        self.on_ctrl = None     # follower: sees each control message as it arrives
+        self.after_pump = None  # follower: sends its urgent answers from here
+        self._nest = 0          # >0 while waiting for an audio-port reply
         self.keys = queue.Queue()
         threading.Thread(target=self._keys, daemon=True).start()
         for m in self.p.pending:
@@ -207,6 +212,8 @@ class Station:
     def pump(self, timeout=0.2):
         r = self.p.read(timeout=max(0.001, timeout))
         if r is None:
+            if self.after_pump and not self._nest:
+                self.after_pump()
             return
         t, pl = r
         if t == RX_AUDIO:
@@ -216,6 +223,8 @@ class Station:
             self._data(json.loads(pl[4:4 + hl]), pl[4 + hl:])
         elif t == MSG:
             self._msg(json.loads(pl))
+        if self.after_pump and not self._nest:
+            self.after_pump()
 
     def wait(self, cond, timeout):
         end = time.time() + timeout
@@ -286,7 +295,8 @@ class Station:
                     m = json.loads(zlib.decompress(b"".join(parts[k] for k in range(cnt))))
                 except (ValueError, zlib.error, KeyError):
                     return
-                self.ctrl.append(m)
+                if not (self.on_ctrl and self.on_ctrl(m)):
+                    self.ctrl.append(m)
         elif data.startswith(MAGIC_D):
             self.data.append((self.idx, info, data))
 
@@ -308,8 +318,12 @@ class Station:
                     got.append(self.replies.pop(i))
                     return True
             return False
-        if not self.wait(find, timeout):
-            raise RuntimeError(f"no reply to {name} from the audio port")
+        self._nest += 1  # nothing else may send (and take this reply) meanwhile
+        try:
+            if not self.wait(find, timeout):
+                raise RuntimeError(f"no reply to {name} from the audio port")
+        finally:
+            self._nest -= 1
         return got[0]
 
     # ---- talking to modem73 ----
@@ -383,7 +397,7 @@ class Station:
         print(f"\n>>> {question}")
         print(">>> ", end="", flush=True)
         if self.auto:
-            self.settle(1)
+            self.settle(self.auto_delay)
             print("y (--auto)")
             return "y"
         got = []
@@ -439,10 +453,17 @@ class Station:
                   f"{self.chunk} bytes, smaller if modem73 drops them")
         return cap
 
-    def send_ctrl(self, msg, sess, n):
-        """Send one message, in pieces that fit the mode. Waits until they're
-        on air; if modem73 drops a piece as too big for the mode, sends the
-        whole message again in smaller pieces."""
+    def send_ctrl(self, msg, sess, n, wait=True):
+        """Send one message, in pieces that fit the mode. With wait, returns
+        once they're on air, and if modem73 drops a piece as too big for the
+        mode, sends the whole message again in smaller pieces."""
+        self._nest += 1
+        try:
+            return self._send_ctrl(msg, sess, n, wait)
+        finally:
+            self._nest -= 1
+
+    def _send_ctrl(self, msg, sess, n, wait):
         body = zlib.compress(json.dumps(msg, separators=(",", ":")).encode())
         for attempt in range(5):
             size = max(8, self.chunk - 15)
@@ -457,6 +478,8 @@ class Station:
                     sizes[r["job"]] = len(head) + len(part)
                 else:
                     print(f"(!) control packet refused: {r.get('error')}")
+            if not wait:
+                return jobs
             self.wait(lambda: all(self.finished(j) for j in jobs), 180)
             too_big = [sizes[j] for j in jobs if self.summary(j).get("drop") == "error"]
             if not too_big:
@@ -681,46 +704,84 @@ class Station:
 
 # ---- -r: do what the other station asks --------------------------------------
 
-def follow(st):
-    print("waiting for the other station's bench.py -s ... (Ctrl-C to quit)")
-    sess, last_n, last = None, -1, None
-    while True:
-        st.pump()
-        while st.ctrl:
-            m = st.ctrl.pop(0)
-            if m.get("t") != "do":
-                continue
-            if m.get("a") == "hello" and m.get("s") != sess:
-                sess, last_n = m["s"], -1
-                print(f"run {sess} started by the other station")
-            if m.get("s") != sess:
-                continue
-            n = m["n"]
-            if n == last_n:
-                st.send_ctrl(last, sess, n)  # it missed our answer
-                continue
-            if n < last_n:
-                continue
-            if m["a"] != "collect":
-                st.post_result = None  # never hand back an older test's result
-            res, post = st.act(m["a"], m.get("x", {}))
-            st.log({"do": m["a"], "x": m.get("x"), "res": res})
-            last_n, last = n, {"t": "res", "s": sess, "n": n, "d": res}
-            jobs = st.send_ctrl(last, sess, n)
-            if post:
-                # the test's own TX mustn't ride in the same burst as our answer
-                st.wait(lambda: all(st.finished(j) for j in jobs), 120)
+class Follower:
+    """Does what S asks. A message can be lost either way, so S sends again
+    when it hears nothing. Here, a repeat of something already answered gets
+    the same answer again, and a repeat of something still in hand (the
+    operator hasn't answered yet, or a test is still running) gets "busy",
+    so S knows to keep waiting. Both go out at once, from inside pump(),
+    whatever this station is in the middle of."""
+
+    def __init__(self, st):
+        self.st = st
+        self.sess, self.done_n, self.done = None, -1, None
+        self.queue, self.working, self.urgent = [], None, []
+        for m in st.ctrl:  # anything heard before the operator said go
+            self.hook(m)
+        st.ctrl.clear()
+        st.on_ctrl, st.after_pump = self.hook, self.flush
+
+    def hook(self, m):
+        if m.get("t") != "do":
+            return True
+        if m.get("a") == "hello" and m.get("s") != self.sess:
+            self.sess, self.done_n, self.done, self.queue = m["s"], -1, None, []
+            print(f"run {self.sess} started by the other station")
+        if m.get("s") != self.sess:
+            return True
+        n = m["n"]
+        if n == self.done_n:
+            self.urgent.append(self.done)  # it missed our answer
+        elif n < self.done_n:
+            pass
+        elif (self.working and self.working["n"] == n) or any(q["n"] == n for q in self.queue):
+            self.urgent.append({"t": "busy", "s": self.sess, "n": n})
+        else:
+            self.queue.append(m)
+        return True
+
+    def flush(self):
+        while self.urgent:
+            msg = self.urgent.pop(0)
+            if msg["t"] == "busy":
+                print(f"  (the other station asked again; telling it we're still on it)")
+            self.st.send_ctrl(msg, self.sess, msg["n"], wait=False)
+
+    def run(self):
+        st = self.st
+        print("waiting for the other station's bench.py -s ... (Ctrl-C to quit)")
+        while True:
+            st.pump()
+            while self.queue:
+                m = self.queue.pop(0)
+                self.working = m
                 try:
-                    st.post_result = post()
-                except (Skip, Quit, KeyboardInterrupt):
-                    raise
-                except Exception as e:
-                    st.post_result = {"err": f"{type(e).__name__}: {e}"}
-                st.log({"post": m["a"], "r": st.post_result})
-            if m["a"] == "bye":
-                st.settle(5)  # let the answer go out
-                print("the other station finished the run")
-                return
+                    self.handle(m)
+                finally:
+                    self.working = None
+                if m["a"] == "bye":
+                    st.settle(5)  # let the answer go out
+                    print("the other station finished the run")
+                    return
+
+    def handle(self, m):
+        st, n = self.st, m["n"]
+        if m["a"] != "collect":
+            st.post_result = None  # never hand back an older test's result
+        res, post = st.act(m["a"], m.get("x", {}))
+        st.log({"do": m["a"], "x": m.get("x"), "res": res})
+        self.done_n, self.done = n, {"t": "res", "s": self.sess, "n": n, "d": res}
+        jobs = st.send_ctrl(self.done, self.sess, n)
+        if post:
+            # the test's own TX mustn't ride in the same burst as our answer
+            st.wait(lambda: all(st.finished(j) for j in jobs), 120)
+            try:
+                st.post_result = post()
+            except (Skip, Quit, KeyboardInterrupt):
+                raise
+            except Exception as e:
+                st.post_result = {"err": f"{type(e).__name__}: {e}"}
+            st.log({"post": m["a"], "r": st.post_result})
 
 
 # ---- -s: run the tests --------------------------------------------------------
@@ -739,31 +800,49 @@ class Leader:
         self.tag_n += 1
         return f"{self.sess}{name[:2]}{self.tag_n}"
 
+    def await_reply(self, n, timeout):
+        """The other station's answer ('res') or 'busy' for message n, or None."""
+        st, got = self.st, []
+
+        def find():
+            for i, m in enumerate(st.ctrl):
+                if m.get("s") == self.sess and m.get("n") == n and m.get("t") in ("res", "busy"):
+                    got.append(st.ctrl.pop(i))
+                    return True
+            return False
+        return got[0] if st.wait(find, timeout) else None
+
     def call(self, action, x, timeout=30, tries=4):
+        """Send a request and wait for its answer, sending it again after
+        `timeout` s of silence. 'busy' from the other side (it has the
+        request and is still on it) means keep waiting, asking again every
+        BUSY_POLL_S. After `tries` silences in a row, ask the operator."""
         st = self.st
         self.n += 1
         n = self.n
         msg = {"t": "do", "s": self.sess, "n": n, "a": action, "x": x}
+        misses, told = 0, False
         while True:
-            for attempt in range(tries):
-                jobs = st.send_ctrl(msg, self.sess, n)
-                st.wait(lambda: all(st.finished(j) for j in jobs), 120)  # timer starts once it's on air
-                got = []
-
-                def find():
-                    for i, m in enumerate(st.ctrl):
-                        if m.get("t") == "res" and m.get("s") == self.sess and m.get("n") == n:
-                            got.append(st.ctrl.pop(i))
-                            return True
-                    return False
-                if st.wait(find, timeout):
-                    return got[0]["d"]
-                print(f"  no answer over the air to '{action}' ({attempt + 1}/{tries}), sending again")
+            st.send_ctrl(msg, self.sess, n)  # returns once it's on air
+            r = self.await_reply(n, timeout)
+            while r is not None and r["t"] == "busy":
+                if not told:
+                    print(f"  the other station has '{action}' and is still on it; waiting")
+                    told = True
+                misses = 0
+                r = self.await_reply(n, BUSY_POLL_S)
+            if r is not None:
+                return r["d"]
+            misses += 1
+            if misses < tries:
+                print(f"  no answer over the air to '{action}' ({misses}/{tries}), sending again")
+                continue
             ans = st.ask(f"No answer from the other station to '{action}'. [r]etry, [s]kip this test, [q]uit?")
             if ans.lower().startswith("s"):
                 raise Skip(f"no answer to {action}")
             if ans.lower().startswith("q"):
                 raise Quit()
+            misses = 0
 
     def on(self, who, action, **x):
         """Run an action at S (here) or R (over the air). Its post part, if
@@ -788,7 +867,7 @@ class Leader:
         if who == "S":
             return self.st.ask(q)
         print(f"  (waiting for the operator at the other station: {q.splitlines()[0]})")
-        return self.call("ask", {"q": q}, timeout=900, tries=3)["a"]
+        return self.call("ask", {"q": q})["a"]  # "busy" keeps it waiting for the operator
 
     def record(self, test, d, verdict, text, data=None):
         print(f"{verdict:4}  {test} {d}: {text}")
@@ -1039,6 +1118,7 @@ def main():
     ap.add_argument("--only", help=f"comma-separated tests to run: {','.join(TESTS)}")
     ap.add_argument("--one-way", action="store_true", help="only S->R, not R->S as well")
     ap.add_argument("--auto", action="store_true", help="answer every prompt 'y' (testing without radios)")
+    ap.add_argument("--auto-delay", type=float, default=1.0, help="with --auto: seconds before each answer")
     a = ap.parse_args()
     a.tests = [t for t in TESTS if not a.only or t in a.only.split(",")]
     role = "S" if a.s else "R"
@@ -1052,7 +1132,7 @@ def main():
         st.ask("This keys the radio, repeatedly. Is it on a frequency you may transmit on,\n"
                "    with nothing else using this modem73? Press Enter to go on (Ctrl-C to quit).")
         if role == "R":
-            follow(st)
+            Follower(st).run()
             return 0
         return Leader(st, a).run()
     except ConnectionError as e:

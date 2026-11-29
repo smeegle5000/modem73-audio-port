@@ -194,6 +194,7 @@ was seen and records the answer.
 | `--control` | `127.0.0.1:8073` | this station's control port: `get_config`'s `payload_size` sizes the control packets to fit the mode |
 | `--chunk` | `200` | largest control packet. It's lowered to fit the mode, and if modem73 still drops one as too big, the message is sent again in smaller pieces |
 | `--auto` | off | answer every prompt "y" (for trying it without radios, below) |
+| `--auto-delay` | `1` | with `--auto`: seconds before each answer (a slow operator) |
 
 > It **keys both radios**, repeatedly, for about 25 minutes with the
 > default 3-minute soak. Both stations must be on a frequency you may
@@ -234,9 +235,22 @@ At the end S prints a summary of every result. Both stations write
 everything they measured to `bench-s-<time>.jsonl` / `bench-r-<time>.jsonl`
 in the folder they run in.
 
-If a control packet gets no answer, S sends it again (4 tries), then
-asks whether to retry, skip that test or quit. Ctrl-C on either station
-sends `tx_stop` before quitting, so nothing is left keyed.
+**Lost packets.** A packet that doesn't decode is normal on air, so
+either side's message can go missing at any point, including around
+the prompts:
+- S sends every request again after 30 s with no answer.
+- R answers a repeat of something it has already answered with the same
+  answer again (its first answer was lost).
+- R answers a repeat of something it's still on (its operator hasn't
+  answered yet, or the test is still running) with "busy". S then keeps
+  waiting, asking again every 60 s, for as long as R keeps saying busy.
+  So an operator at R can take as long as they like.
+- After 4 silences in a row, S asks its operator whether to retry, skip
+  that test or quit.
+
+A test whose own tone or packet was lost shows as FAIL ("heard no
+tone"). Run just that test again with `--only`. Ctrl-C on either
+station sends `tx_stop` before quitting, so nothing is left keyed.
 
 **Reading the numbers:**
 - **"heard" shorter than the clip** means the radio clipped the start
@@ -261,7 +275,10 @@ modem73s like two radios on one frequency (half duplex, low noise):
     python3 bench.py -s --port :9804 --kiss :9801 --auto --soak 1
 
 (empty files for the two `--config`s). Every test passed this way on
-2026-11-29.
+2026-11-29. `fake_channel.py --drop 0.3` loses 30% of transmissions,
+whole. With that, and `--auto-delay 50` on R, a run lost 27
+transmissions and got through with 26 re-sends and 3 "busy" answers,
+without stalling.
 
 ---
 

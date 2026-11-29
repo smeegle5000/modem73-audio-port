@@ -107,8 +107,12 @@ sometimes about 7 dB worse than A→B.
   sound card. **Nothing has been run on the radios yet.**
 - The change to modem73's own Linux files is about 50 lines, all marked.
   `git grep -n modem73-audio-port -- ':!audio-port'` lists them.
+- **Windows is done too** (2026-11-29), in smeegle5000/modem73-win-audio-port:
+  the same tests pass, plus Windows-only checks. `WINDOWS_PORT.md` >
+  "Where it stands" has what's left to check on the station.
 - Next steps, in order:
-  1. The Windows port (`WINDOWS_PORT.md`).
+  1. ~~The Windows port~~ (done; TUI and WASAPI `tx_stop` still to check
+     on station B).
   2. Bench test on both stations (`NOTES.md` has the plan).
   3. Move modem73_chat's `ports.py` (its `AudioPort` client) onto the new
      port. That's a change in the modem73_chat project, not here, so say so

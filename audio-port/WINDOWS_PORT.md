@@ -194,6 +194,33 @@ Linux box. Reference only: its design is the old one.
   - the AUDIO PORT section and the `2.0s` clip entries in the PDCurses TUI;
   - a second modem73 can't bind the same port (`SO_EXCLUSIVEADDRUSE`).
 
+## Where it stands (2026-11-29, done on Windows)
+
+The port is done and passes its tests against the fake sound card:
+- `run_tests.sh`: 19 of 19, and `fragments`: 1 of 1;
+- the Windows checks above: events 0.5–2 ms (not 500), client reset
+  and half-sent clip handled, second modem73 refused (WSA 10048),
+  control-port `restart` comes back on the same port;
+- the same `audio_port.hh` builds and passes on Linux (run in WSL Ubuntu).
+
+Not yet checked: the PDCurses TUI by eye, and `tx_stop` on a real
+sound card under WASAPI. Both need the station.
+
+Build snags found on the way:
+- `make` needs `WINDRES=windres` as well:
+  `make CXX=g++ CC=gcc WINDRES=windres`. (The Makefile's own comment says
+  so; the tree's `CLAUDE.md` leaves it out.)
+- Git for Windows defaults to `core.autocrlf=true`, which checks files
+  out as CRLF. Then `patch` and MSYS2's git both trip. Set
+  `git config core.autocrlf false` in both clones and check them out again.
+- Run `make` and the tests from a real MINGW64 shell. Started from
+  another bash (Git Bash, or Claude Code's shell tool), MSYS2 programs
+  see no environment at all: no `TMP`, no `APPDATA`. gcc then fails with
+  "Cannot create temporary file in C:\Windows\", and modem73 writes its
+  perf log to `.\modem73\perf.csv`, which then shadows `modem73.exe`.
+  From Claude Code, use
+  `MSYSTEM=MINGW64 /c/msys64/usr/bin/bash -lc 'cd <repo> && ...'`.
+
 ## Afterwards
 
 - In the Windows repo, add an `audio-port/UPSTREAM.md` note for the extra

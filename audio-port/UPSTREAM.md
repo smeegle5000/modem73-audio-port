@@ -67,3 +67,25 @@ changes `tnc_ui.hh` often. If the NETWORK tab is rearranged, keep
 The Windows port (MODEM73-WIN) has the same file layout, and the same hooks
 go in the same places, plus one extra: Windows 2.5.0 has no `rx_tap`, so it
 gets added as a hook. Full steps: `WINDOWS_PORT.md`.
+
+The Windows repo is smeegle5000/modem73-win-audio-port, with `upstream` =
+github.com/RFnexus/modem73-win. Rebasing works the same way:
+
+    git fetch upstream --tags
+    git rebase --onto vX.Y.Z v2.5.0 audio-port
+    make CXX=g++ CC=gcc WINDRES=windres          # in the MSYS2 MINGW64 shell
+    audio-port/test/run_tests.sh && M73_ARGS=--frag audio-port/test/run_tests.sh fragments
+
+The extra Windows hook, in `kiss_tnc_impl.hh`:
+
+| Hook | Feature |
+|---|---|
+| `rx_tap` member, after `rx_frame_callback` | RX audio |
+| `if (rx_tap) rx_tap(buffer.data(), n);` first in the RX loop's `if (n > 0)` block | RX audio |
+
+So the grep lists 2 more lines on Windows than on Linux. If MODEM73-WIN
+later picks up upstream's own `rx_tap`, drop these two and use theirs.
+
+`audio-port/` is the same in both repos. `audio_port.hh` holds all the
+socket code, POSIX and Winsock side by side in `namespace net`. Change it
+in one repo, copy it to the other, and build and test both.

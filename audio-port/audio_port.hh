@@ -19,6 +19,12 @@
 #include <thread>
 #include <vector>
 
+// On Windows, kiss_tnc_impl.hh brings in <winsock2.h>/<ws2tcpip.h> (and
+// #undefs IN/OUT after them), so it must come before anything else here.
+#include "../kiss_tnc_impl.hh"
+#include "options.hh"
+
+#ifndef _WIN32
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -27,11 +33,137 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
-
-#include "../kiss_tnc_impl.hh"
-#include "options.hh"
+#endif
 
 namespace audio_port {
+
+// ---- sockets: the only OS-specific part -------------------------------------
+
+namespace net {
+#ifdef _WIN32
+using sock_t = SOCKET;
+const sock_t BAD = INVALID_SOCKET;
+using pollfd_t = WSAPOLLFD;
+
+inline void clear_error() { WSASetLastError(0); }
+inline std::string error_text() {
+    int e = WSAGetLastError();
+    if (!e) return "";
+    char buf[256] = "";
+    FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, (DWORD)e,
+                   0, buf, sizeof buf, nullptr);
+    std::string s(buf);
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '.'))
+        s.pop_back();
+    return s + " [" + std::to_string(e) + "]";
+}
+inline bool would_block() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+inline void close(sock_t s) { closesocket(s); }
+inline void set_nonblock(sock_t s) {
+    u_long one = 1;
+    ioctlsocket(s, FIONBIO, &one);
+}
+// Like SOCK_CLOEXEC: a restarted modem73 must not hold our sockets open.
+inline void no_inherit(sock_t s) { SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0); }
+inline sock_t tcp_socket() {
+    sock_t s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s != BAD) no_inherit(s);
+    return s;
+}
+// SO_REUSEADDR on Windows lets two processes share a port; this refuses it.
+inline void set_exclusive(sock_t s) {
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one);
+}
+inline void set_int(sock_t s, int level, int opt, int v) {
+    setsockopt(s, level, opt, (const char*)&v, sizeof v);
+}
+inline sock_t accept_nb(sock_t l, sockaddr_in* a) {
+    int al = sizeof *a;
+    sock_t s = ::accept(l, (sockaddr*)a, &al);
+    if (s == BAD) return s;
+    no_inherit(s);
+    set_nonblock(s);
+    return s;
+}
+inline long send_nb(sock_t s, const char* p, size_t n) { return ::send(s, p, (int)n, 0); }
+inline long recv_nb(sock_t s, char* p, size_t n) { return ::recv(s, p, (int)n, 0); }
+inline int poll(pollfd_t* p, size_t n, int ms) { return WSAPoll(p, (ULONG)n, ms); }
+inline bool poll_failed(int r) { return r == SOCKET_ERROR; }
+
+// Wakes poll() from another thread. Winsock can't poll a pipe, so this is
+// a loopback UDP pair, each end connected to the other: w[1] sends, w[0]
+// is polled.
+inline bool make_wake(sock_t w[2]) {
+    w[0] = socket(AF_INET, SOCK_DGRAM, 0);
+    w[1] = socket(AF_INET, SOCK_DGRAM, 0);
+    if (w[0] == BAD || w[1] == BAD) return false;
+    no_inherit(w[0]);
+    no_inherit(w[1]);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = 0;
+    sockaddr_in b = a;
+    int al = sizeof a;
+    if (bind(w[0], (sockaddr*)&a, sizeof a) != 0 || getsockname(w[0], (sockaddr*)&a, &al) != 0)
+        return false;
+    al = sizeof b;
+    if (bind(w[1], (sockaddr*)&b, sizeof b) != 0 || getsockname(w[1], (sockaddr*)&b, &al) != 0)
+        return false;
+    if (connect(w[1], (sockaddr*)&a, sizeof a) != 0 || connect(w[0], (sockaddr*)&b, sizeof b) != 0)
+        return false;
+    set_nonblock(w[0]);
+    set_nonblock(w[1]);
+    return true;
+}
+inline void wake_send(sock_t s) {
+    char b = 1;
+    ::send(s, &b, 1, 0);  // buffer full = a wake is already pending
+}
+inline void wake_drain(sock_t s) {
+    char drain[256];
+    while (::recv(s, drain, sizeof drain, 0) > 0) {}
+}
+#else
+using sock_t = int;
+const sock_t BAD = -1;
+using pollfd_t = pollfd;
+
+inline void clear_error() { errno = 0; }
+inline std::string error_text() { return errno ? std::string(strerror(errno)) : ""; }
+inline bool would_block() { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR; }
+inline void close(sock_t s) { ::close(s); }
+inline void set_nonblock(sock_t s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK); }
+inline sock_t tcp_socket() { return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0); }
+inline void set_exclusive(sock_t s) {
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+}
+inline void set_int(sock_t s, int level, int opt, int v) { setsockopt(s, level, opt, &v, sizeof v); }
+inline sock_t accept_nb(sock_t l, sockaddr_in* a) {
+    socklen_t al = sizeof *a;
+    return accept4(l, (sockaddr*)a, &al, SOCK_CLOEXEC | SOCK_NONBLOCK);
+}
+inline long send_nb(sock_t s, const char* p, size_t n) {
+    return ::send(s, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+inline long recv_nb(sock_t s, char* p, size_t n) { return ::recv(s, p, n, MSG_DONTWAIT); }
+inline int poll(pollfd_t* p, size_t n, int ms) { return ::poll(p, n, ms); }
+inline bool poll_failed(int r) { return r < 0 && errno != EINTR; }
+
+inline bool make_wake(sock_t w[2]) { return pipe2(w, O_CLOEXEC | O_NONBLOCK) == 0; }
+inline void wake_send(sock_t s) {
+    char b = 1;
+    ssize_t r = ::write(s, &b, 1);
+    (void)r;  // pipe full = a wake is already pending
+}
+inline void wake_drain(sock_t s) {
+    char drain[256];
+    while (::read(s, drain, sizeof drain) > 0) {}
+}
+#endif
+}  // namespace net
 
 constexpr int PORT_VERSION = 1;
 
@@ -112,20 +244,19 @@ public:
     ~AudioPort() { stop(); }
 
     bool start() {
-        errno = 0;
+        net::clear_error();
         if (opts_.port > 65535) return fail("port out of range");
-        listen_fd_ = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (listen_fd_ < 0) return fail("socket");
-        int one = 1;
-        setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        listen_fd_ = net::tcp_socket();
+        if (listen_fd_ == net::BAD) return fail("socket");
+        net::set_exclusive(listen_fd_);
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_port = htons((uint16_t)opts_.port);
         if (inet_pton(AF_INET, opts_.bind.c_str(), &a.sin_addr) != 1) return fail("bad bind address");
         if (bind(listen_fd_, (sockaddr*)&a, sizeof a) < 0) return fail("bind");
         if (listen(listen_fd_, 8) < 0) return fail("listen");
-        set_nonblock(listen_fd_);
-        if (pipe2(wake_, O_CLOEXEC | O_NONBLOCK) < 0) return fail("pipe");
+        net::set_nonblock(listen_fd_);
+        if (!net::make_wake(wake_)) return fail("wake socket");
         running_ = true;
         thread_ = std::thread(&AudioPort::io_loop, this);
         ui_log("Audio port listening on " + opts_.bind + ":" + std::to_string(opts_.port));
@@ -138,11 +269,11 @@ public:
             if (thread_.joinable()) thread_.join();
         }
         std::lock_guard<std::mutex> lk(mu_);
-        for (auto& kv : conns_) ::close(kv.second.fd);
+        for (auto& kv : conns_) net::close(kv.second.fd);
         conns_.clear();
-        for (int* fd : {&listen_fd_, &wake_[0], &wake_[1]}) {
-            if (*fd >= 0) ::close(*fd);
-            *fd = -1;
+        for (net::sock_t* fd : {&listen_fd_, &wake_[0], &wake_[1]}) {
+            if (*fd != net::BAD) net::close(*fd);
+            *fd = net::BAD;
         }
     }
 
@@ -229,7 +360,7 @@ public:
 
 private:
     struct Conn {
-        int fd = -1;
+        net::sock_t fd = net::BAD;
         std::string peer;
         std::deque<Buf> msgs, audio;
         size_t msg_bytes = 0, audio_bytes = 0;
@@ -244,21 +375,18 @@ private:
     };
 
     bool fail(const char* what) {
+        std::string err = net::error_text();
         ui_log(std::string("(!) Audio port: ") + what + " failed on " + opts_.bind + ":" +
-               std::to_string(opts_.port) + (errno ? std::string(" (") + strerror(errno) + ")" : ""));
-        if (listen_fd_ >= 0) ::close(listen_fd_);
-        listen_fd_ = -1;
+               std::to_string(opts_.port) + (err.empty() ? "" : " (" + err + ")"));
+        for (net::sock_t* fd : {&listen_fd_, &wake_[0], &wake_[1]}) {
+            if (*fd != net::BAD) net::close(*fd);
+            *fd = net::BAD;
+        }
         return false;
     }
 
-    static void set_nonblock(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK); }
-
     void wake() {
-        if (wake_[1] >= 0) {
-            char b = 1;
-            ssize_t r = ::write(wake_[1], &b, 1);
-            (void)r;  // pipe full = a wake is already pending
-        }
+        if (wake_[1] != net::BAD) net::wake_send(wake_[1]);
     }
 
     // mu_ held
@@ -275,15 +403,12 @@ private:
     void accept_all() {
         while (true) {
             sockaddr_in a{};
-            socklen_t al = sizeof a;
-            int fd = accept4(listen_fd_, (sockaddr*)&a, &al, SOCK_CLOEXEC | SOCK_NONBLOCK);
-            if (fd < 0) return;
-            int one = 1;
-            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            net::sock_t fd = net::accept_nb(listen_fd_, &a);
+            if (fd == net::BAD) return;
+            net::set_int(fd, IPPROTO_TCP, TCP_NODELAY, 1);
             // Keep the kernel's share of a slow client's backlog small, so
             // falling behind shows up here (skip ahead) instead of as latency.
-            int sndbuf = SOCKET_SNDBUF;
-            setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf);
+            net::set_int(fd, SOL_SOCKET, SO_SNDBUF, SOCKET_SNDBUF);
             char ip[INET_ADDRSTRLEN] = "?";
             inet_ntop(AF_INET, &a.sin_addr, ip, sizeof ip);
             std::lock_guard<std::mutex> lk(mu_);
@@ -311,10 +436,9 @@ private:
                 }
                 c.cur_off = 0;
             }
-            ssize_t n = ::send(c.fd, c.cur->data() + c.cur_off, c.cur->size() - c.cur_off,
-                               MSG_NOSIGNAL | MSG_DONTWAIT);
+            long n = net::send_nb(c.fd, c.cur->data() + c.cur_off, c.cur->size() - c.cur_off);
             if (n < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
+                if (net::would_block()) return;
                 c.dead = true;
                 return;
             }
@@ -330,13 +454,13 @@ private:
     void read_from(uint64_t id, Conn& c, std::vector<InMsg>& out) {
         char buf[65536];
         while (!c.dead) {
-            ssize_t n = ::recv(c.fd, buf, sizeof buf, MSG_DONTWAIT);
+            long n = net::recv_nb(c.fd, buf, sizeof buf);
             if (n == 0) {
                 c.dead = true;
                 break;
             }
             if (n < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) c.dead = true;
+                if (!net::would_block()) c.dead = true;
                 break;
             }
             c.in.append(buf, (size_t)n);
@@ -358,7 +482,7 @@ private:
     }
 
     void io_loop() {
-        std::vector<pollfd> pfds;
+        std::vector<net::pollfd_t> pfds;
         std::vector<uint64_t> ids;
         std::vector<InMsg> inbox;
         while (running_) {
@@ -375,12 +499,9 @@ private:
                     ids.push_back(kv.first);
                 }
             }
-            if (poll(pfds.data(), pfds.size(), 500) < 0 && errno != EINTR) break;
+            if (net::poll_failed(net::poll(pfds.data(), pfds.size(), 500))) break;
             if (!running_) break;
-            if (pfds[0].revents & POLLIN) {
-                char drain[256];
-                while (::read(wake_[0], drain, sizeof drain) > 0) {}
-            }
+            if (pfds[0].revents & POLLIN) net::wake_drain(wake_[0]);
             if (pfds[1].revents & POLLIN) accept_all();
 
             inbox.clear();
@@ -396,7 +517,7 @@ private:
                 for (auto it = conns_.begin(); it != conns_.end();) {
                     if (it->second.dead) {
                         ui_log("Audio port: client " + it->second.peer + " disconnected");
-                        ::close(it->second.fd);
+                        net::close(it->second.fd);
                         it = conns_.erase(it);
                     } else {
                         ++it;
@@ -411,8 +532,8 @@ private:
     Options opts_;
     int sample_rate_;
     size_t audio_backlog_bytes_;
-    int listen_fd_ = -1;
-    int wake_[2] = {-1, -1};
+    net::sock_t listen_fd_ = net::BAD;
+    net::sock_t wake_[2] = {net::BAD, net::BAD};
     std::atomic<bool> running_{false};
     std::thread thread_;
     std::mutex mu_;

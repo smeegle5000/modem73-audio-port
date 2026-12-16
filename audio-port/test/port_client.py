@@ -607,7 +607,8 @@ def main():
     ap.add_argument("--port", type=int, default=9774)
     ap.add_argument("tests", nargs="*")
     a = ap.parse_args()
-    names = a.tests or [n for n in TESTS if n != "fragments"]
+    skip = os.environ.get("SKIP_TESTS", "").split()
+    names = a.tests or [n for n in TESTS if n != "fragments" and n not in skip]
     failed = 0
     for n in names:
         try:

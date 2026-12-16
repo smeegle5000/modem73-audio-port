@@ -135,7 +135,17 @@ inline std::string error_text() { return errno ? std::string(strerror(errno)) : 
 inline bool would_block() { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR; }
 inline void close(sock_t s) { ::close(s); }
 inline void set_nonblock(sock_t s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK); }
+#ifdef __linux__
 inline sock_t tcp_socket() { return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0); }
+#else
+// macOS has no SOCK_CLOEXEC / accept4 / pipe2: same result in two steps.
+inline void no_inherit(sock_t s) { fcntl(s, F_SETFD, fcntl(s, F_GETFD) | FD_CLOEXEC); }
+inline sock_t tcp_socket() {
+    sock_t s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s != BAD) no_inherit(s);
+    return s;
+}
+#endif
 inline void set_exclusive(sock_t s) {
     int one = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -143,7 +153,15 @@ inline void set_exclusive(sock_t s) {
 inline void set_int(sock_t s, int level, int opt, int v) { setsockopt(s, level, opt, &v, sizeof v); }
 inline sock_t accept_nb(sock_t l, sockaddr_in* a) {
     socklen_t al = sizeof *a;
+#ifdef __linux__
     return accept4(l, (sockaddr*)a, &al, SOCK_CLOEXEC | SOCK_NONBLOCK);
+#else
+    sock_t s = ::accept(l, (sockaddr*)a, &al);
+    if (s == BAD) return s;
+    no_inherit(s);
+    set_nonblock(s);
+    return s;
+#endif
 }
 inline long send_nb(sock_t s, const char* p, size_t n) {
     return ::send(s, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -152,7 +170,18 @@ inline long recv_nb(sock_t s, char* p, size_t n) { return ::recv(s, p, n, MSG_DO
 inline int poll(pollfd_t* p, size_t n, int ms) { return ::poll(p, n, ms); }
 inline bool poll_failed(int r) { return r < 0 && errno != EINTR; }
 
+#ifdef __linux__
 inline bool make_wake(sock_t w[2]) { return pipe2(w, O_CLOEXEC | O_NONBLOCK) == 0; }
+#else
+inline bool make_wake(sock_t w[2]) {
+    if (pipe(w) != 0) return false;
+    for (int i = 0; i < 2; i++) {
+        no_inherit(w[i]);
+        set_nonblock(w[i]);
+    }
+    return true;
+}
+#endif
 inline void wake_send(sock_t s) {
     char b = 1;
     ssize_t r = ::write(s, &b, 1);

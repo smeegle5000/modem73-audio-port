@@ -1,0 +1,117 @@
+# modem73-audio-port: macOS builds (Apple Silicon and Intel), each on a
+# real Mac of that kind. Run by hand from the Actions tab; the tarballs
+# land as artifacts. Based on upstream's build-macos job in main.yml
+# (Homebrew hamlib + hidapi bundled next to the binary with dylibbundler),
+# except ncurses: built static here, reading macOS's own terminfo, so the
+# TUI starts on a Mac without Homebrew. Notes: audio-port/MACOS.md.
+name: macOS build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version string (shown by modem73 and in the file names)'
+        required: true
+        default: '2.5.0-audio-port'
+
+permissions:
+  contents: read
+
+env:
+  NCURSES_VERSION: "6.5"
+  NCURSES_SHA256: 136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6
+
+jobs:
+  build-macos:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: macos-arm64
+            runner: macos-14
+            arch_flags: "-mcpu=apple-m1"
+          - id: macos-x86_64
+            runner: macos-15-intel
+            arch_flags: "-march=x86-64-v2"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          brew update
+          brew install pkgconf hidapi hamlib dylibbundler
+
+      - name: Build static ncurses
+        run: |
+          curl -fsSL -o nc.tar.gz "https://invisible-island.net/archives/ncurses/ncurses-${NCURSES_VERSION}.tar.gz"
+          echo "${NCURSES_SHA256}  nc.tar.gz" | shasum -a 256 -c -
+          tar xzf nc.tar.gz
+          cd "ncurses-${NCURSES_VERSION}"
+          ./configure --prefix="$RUNNER_TEMP/ncurses" \
+            --enable-widec --enable-overwrite --without-shared --without-cxx \
+            --without-cxx-binding --without-ada --without-tests --without-progs \
+            --without-manpages --disable-db-install \
+            --with-terminfo-dirs=/usr/share/terminfo \
+            --with-default-terminfo-dir=/usr/share/terminfo
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+
+      - name: Build
+        run: |
+          make -j"$(sysctl -n hw.ncpu)" \
+            ARCHFLAGS="${{ matrix.arch_flags }}" \
+            VERSION="${{ github.event.inputs.version }}" \
+            NCURSES_PREFIX="$RUNNER_TEMP/ncurses" \
+            NCURSES_LIBS="$RUNNER_TEMP/ncurses/lib/libncursesw.a"
+
+      - name: Verify Hamlib and CM108 support are compiled in
+        run: |
+          otool -L modem73
+          otool -L modem73 | grep -q hidapi || { echo "::error::no hidapi - CM108 PTT silently disabled"; exit 1; }
+          otool -L modem73 | grep -q hamlib || { echo "::error::no hamlib - Hamlib PTT silently disabled"; exit 1; }
+          if otool -L modem73 | grep -q ncurses; then echo "::error::ncurses linked dynamically"; exit 1; fi
+
+      - name: Audio port tests (fake audio)
+        run: audio-port/test/run_tests.sh
+
+      - name: Bundle libraries
+        run: |
+          D=dist/modem73
+          mkdir -p "$D/libs" "$D/examples"
+          cp modem73 "$D/"
+          cp audio-port/MACOS.md "$D/README-macOS.md"
+          cp audio-port/AUDIO_PORT.md README.md QUICKSTART.md CONTROL_PORT.md LICENSE "$D/"
+          cp audio-port/examples/*.py audio-port/examples/README.md "$D/examples/"
+          dylibbundler -od -b -x "$D/modem73" -d "$D/libs/" -p @executable_path/libs/
+          codesign --force -s - "$D"/libs/*.dylib "$D/modem73"
+          if otool -L "$D/modem73" "$D"/libs/*.dylib | grep -E "/opt/homebrew|/usr/local/(Cellar|opt|lib)"; then
+            echo "::error::a Homebrew library was not bundled"; exit 1
+          fi
+          echo "Minimum macOS of each file:"
+          for f in "$D/modem73" "$D"/libs/*.dylib; do
+            printf '%s ' "$(basename "$f")"
+            otool -l "$f" | awk '/LC_BUILD_VERSION/{b=1} b&&/minos/{print $2; exit}'
+          done | tee minos.txt
+
+      - name: Smoke test
+        run: |
+          ./dist/modem73/modem73 --help > help.txt 2>&1 || true
+          grep -q hamlib help.txt || { echo "::error::hamlib missing from --help"; cat help.txt; exit 1; }
+          grep -q cm108 help.txt || { echo "::error::cm108 missing from --help"; cat help.txt; exit 1; }
+
+      - name: Package
+        run: |
+          f="modem73_${{ github.event.inputs.version }}_${{ matrix.id }}.tar.gz"
+          tar -C dist -czf "$f" modem73
+          shasum -a 256 "$f" | tee "$f.sha256"
+          cp minos.txt "${f%.tar.gz}.minos.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.id }}
+          path: |
+            modem73_*.tar.gz
+            modem73_*.tar.gz.sha256
+            modem73_*.minos.txt

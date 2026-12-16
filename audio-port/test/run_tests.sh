@@ -3,6 +3,7 @@
 # an empty settings file, and fake_audio.py as the sound card. Never keys a
 # radio and doesn't touch a modem73 already running on the default ports.
 #   audio-port/test/run_tests.sh [test ...]
+# M73_CMD runs a different binary or wrapper (e.g. "arch -x86_64 ./modem73").
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
@@ -12,7 +13,7 @@ trap 'kill $m73 $fake 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
 python3 -I "$here/fake_audio.py" 9700 --record "$work/tx.s16" ${FAKE_ARGS---echo} &
 fake=$!
 sleep 0.3
-"$top/modem73" -h --config "$work/settings" --ptt none -d tcp:127.0.0.1:9700 \
+${M73_CMD:-"$top/modem73"} -h --config "$work/settings" --ptt none -d tcp:127.0.0.1:9700 \
     -p 9701 --control-port 9773 --audio-port 9774 $M73_ARGS > "$work/modem73.log" 2>&1 &
 m73=$!
 sleep 2

@@ -17,6 +17,11 @@ on:
         description: 'Version string (shown by modem73 and in the file names)'
         required: true
         default: '2.5.0-audio-port'
+      arch:
+        description: 'Which Mac to build for'
+        type: choice
+        options: [both, arm64, x86_64]
+        default: both
 
 permissions:
   contents: read
@@ -37,6 +42,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        id: [macos-arm64, macos-x86_64]
+        # the arch choice drops the other one ('none' matches nothing)
+        exclude:
+          - id: ${{ github.event.inputs.arch == 'arm64' && 'macos-x86_64' || 'none' }}
+          - id: ${{ github.event.inputs.arch == 'x86_64' && 'macos-arm64' || 'none' }}
         include:
           - id: macos-arm64
             runner: macos-26

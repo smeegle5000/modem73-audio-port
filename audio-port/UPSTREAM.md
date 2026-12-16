@@ -31,6 +31,7 @@ about 50 lines). The tests catch a hook that is missing or misplaced.
 
 | File | Hook | Feature |
 |---|---|---|
+| `.github/workflows/main.yml` | no `push: tags` trigger, manual only | our release tags don't start upstream's package build (it attaches packages to the release) |
 | `Makefile` | `audio-port/*.hh` in `HDRS` | rebuilds when audio-port files change |
 | `kiss_tnc.cc` | include `audio-port/start.hh` | everything |
 | | `take_arg` in the argument loop, `help_text` in `--help` | `--audio-port`, `--audio-bind` |

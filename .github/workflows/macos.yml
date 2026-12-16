@@ -36,26 +36,34 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: "1"
 
 jobs:
+  # Picks the Macs to start from the arch choice (a few seconds on Linux),
+  # so no Mac runner starts for an arch that wasn't asked for.
+  pick:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          ARCH: ${{ github.event.inputs.arch }}
+        run: |
+          arm='{"id":"macos-arm64","runner":"macos-26","arch_flags":"-mcpu=apple-m1","min_macos":"11.0"}'
+          x86='{"id":"macos-x86_64","runner":"macos-15-intel","arch_flags":"-march=x86-64-v2","min_macos":"10.13"}'
+          case "$ARCH" in
+            arm64)  list="$arm" ;;
+            x86_64) list="$x86" ;;
+            *)      list="$arm,$x86" ;;
+          esac
+          echo "matrix={\"include\":[$list]}" >> "$GITHUB_OUTPUT"
+          echo "building: $list"
+
   build-macos:
+    needs: pick
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        id: [macos-arm64, macos-x86_64]
-        # the arch choice drops the other one ('none' matches nothing)
-        exclude:
-          - id: ${{ github.event.inputs.arch == 'arm64' && 'macos-x86_64' || 'none' }}
-          - id: ${{ github.event.inputs.arch == 'x86_64' && 'macos-arm64' || 'none' }}
-        include:
-          - id: macos-arm64
-            runner: macos-26
-            arch_flags: "-mcpu=apple-m1"
-            min_macos: "11.0"
-          - id: macos-x86_64
-            runner: macos-15-intel
-            arch_flags: "-march=x86-64-v2"
-            min_macos: "10.13"
+      matrix: ${{ fromJSON(needs.pick.outputs.matrix) }}
 
     env:
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_macos }}

@@ -38,10 +38,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # No `brew update`: Homebrew stopped building Intel bottles in Sept
+      # 2026, so updating makes the Intel runner rebuild cmake etc. from
+      # source (20+ min). The runner's own Homebrew snapshot is enough.
+      # GitHub drops Intel macOS runners in 2027; the Intel build ends then.
       - name: Install build dependencies
-        run: |
-          brew update
-          brew install pkgconf hidapi hamlib dylibbundler
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: brew install pkgconf hidapi hamlib dylibbundler
 
       - name: Build static ncurses
         run: |

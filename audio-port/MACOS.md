@@ -2,13 +2,13 @@
 
 Test builds, two downloads:
 
-- `modem73_<version>_macos-arm64.tar.gz`: Apple Silicon (M1 and later)
-- `modem73_<version>_macos-x86_64.tar.gz`: Intel
+- `modem73_<version>_macos-arm64.tar.gz`: Apple Silicon (M1 and later),
+  macOS 11 or newer
+- `modem73_<version>_macos-x86_64.tar.gz`: Intel, macOS 10.13 or newer
 
-Built by `.github/workflows/macos.yml`, each on a Mac of that kind, with
-Hamlib and CM108 PTT included (their libraries are in `libs/`: keep that
-folder next to `modem73`). Not signed by Apple. The minimum macOS version
-is in the release notes (it follows the Homebrew libraries bundled).
+Built by `.github/workflows/macos.yml`, each on a Mac of that kind.
+`modem73` is one self-contained file: Hamlib and CM108 PTT are built in,
+nothing else (Homebrew etc.) is needed. Not signed by Apple.
 
 ## First run
 
